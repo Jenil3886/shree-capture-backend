@@ -1,3 +1,4 @@
+import { requestFailure } from './serviceLog.js';
 import { pdfAttachment } from './documentNames.js';
 import express, {
   Router,
@@ -48,6 +49,7 @@ const setPrivate: RequestHandler = (_req, res, next) => {
   next();
 };
 const publicErrors: ErrorRequestHandler = (error, _req, res, _next) => {
+  requestFailure(error);
   if (res.headersSent) {
     _next(error);
     return;

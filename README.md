@@ -14,6 +14,8 @@ npm ci
 npm run dev
 ```
 
+See [request logging](OPERATIONS.md#request-logging) for log fields, thresholds and privacy controls.
+
 This runs only Express on port 3001. Run `npm run dev` separately in each
 frontend repository. Both frontends call `http://localhost:3001/api`
 directly. `/livez` checks the HTTP process and `/readyz` and `/healthz` check application readiness and MongoDB.
@@ -118,7 +120,7 @@ precedence over `.env`. The old `STUDIO_BOOTSTRAP_OWNER_EMAIL` setting is retire
 Setup checks the full address after trimming and lowercasing. An unauthorized
 address is rejected before any mail request. A successful response means the
 mail provider accepted the message. Use the response’s `X-Request-ID` to
-correlate `setup-address-rejected`, `smtp-accepted` or `smtp-send-failed` events
+correlate `email.access.setup-address-rejected`, `email.access.provider-accepted` or `email.send.failure` events
 in service logs. For environment values and mail provider settings, see the
 [first-party Studio deployment guide](RENDER-SAME-ORIGIN.md).
 
@@ -154,7 +156,7 @@ Uploads accept static JPEG, PNG and WebP up to 8 MB and 40 megapixels. A save
 replaces a MongoDB placement only when the submitted revision still matches.
 Before removing a superseded Cloudinary asset, the server checks for other
 references. If an upload or write outcome is uncertain, the server retains
-the asset and logs its public ID. Confirm that no placement references it
+the asset and logs the failure with its request ID. Confirm that no placement references it
 before manual cleanup.
 
 Run `npm run format`, `npm run format:check`, `npm run lint`,

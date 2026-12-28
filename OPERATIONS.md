@@ -12,18 +12,51 @@ issuance. The frontend environment templates contain build-time public values.
 - [Document storage and Linux runtime](DOCUMENT-RUNTIME.md)
 - [Render deployment and rollback](RENDER-SAME-ORIGIN.md)
 
+## Request logging
+
+Start the backend normally. Development uses local time and terminal colors
+unless `NO_COLOR` is set or the stream is redirected. Production writes one
+JSON object per line with a UTC timestamp. Info goes to stdout, warnings and
+errors to stderr. The backend does not create log files.
+
+Each API request gets a new `X-Request-ID`. Search for that value in
+`http.request` and related service events. The terminal record is written
+once on finish, disconnect or stream error, including during startup and
+draining. A missing response status is recorded as null. Response bytes come
+from Content-Length when known, not a copy of the response body.
+
+| Setting                    | Default | Meaning                                                                                                      |
+| -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `LOG_LEVEL`                | `info`  | Minimum severity. Use `info`, `warn` or `error`. Fatal failures always log.                                  |
+| `LOG_HTTP_REQUESTS`        | `true`  | Set to `false` to omit routine completions. Warnings, failures and metrics still follow the severity filter. |
+| `LOG_SLOW_REQUEST_MS`      | 500     | Warn above this duration.                                                                                    |
+| `LOG_VERY_SLOW_REQUEST_MS` | 2000    | Mark longer requests as very slow. Cannot be lower than the slow threshold.                                  |
+
+Use positive integer thresholds. Restart after editing the environment.
+The old development-only opt-in is unnecessary. Health probes use existing
+dependency transition events. SSE streams log at close without latency alerts
+or per-heartbeat messages. A configured Origin match is a source hint only.
+Missing, ambiguous or unrecognized origins are marked unknown.
+
+Paths identify registered routes, never actual parameter values. Early
+rejections and unknown paths may appear as `:unmatched`. Keep log metadata
+limited to reviewed operational fields. Never pass raw error messages, URLs,
+payloads, credentials or client data to the logger. Development traces retain
+application file names and line numbers only. Backup and restore commands
+retain their separate machine-readable operator output and operation IDs.
+
 ## Availability and failures
 
-| Signal | Meaning |
-| --- | --- |
-| `/livez` | HTTP process can respond. |
-| `/readyz` and `/healthz` | Application initialization completed and a bounded MongoDB ping succeeded. Concurrent probes share one ping. |
-| Studio Settings → System Health | Owner view of the latest verified checks, configuration gaps, document volume capacity and reported backup outcomes. |
-| `http.metrics` | Production totals per minute, with completed requests, 5xx, login failures, disconnects and cumulative latency buckets. Long-lived session streams are excluded. |
-| `http.request`, `http.request.failure` | Correlate a failed request or slow response by request ID. |
-| `mongo.readiness.*`, `documents.*`, `artifact.*`, `email.*`, `photos.*` | Dependency transitions and operational failures. |
-| `backup.failure`, `backup.success` | Backup operator output. Have the job runner retain stdout and stderr. |
-| `frontend.error` | Opt-in category-only browser events. Enable `VITE_FRONTEND_ERROR_REPORTING=1` in the intended frontend builds and `SHREE_FRONTEND_ERROR_REPORTING=1` in the API. |
+| Signal                                                                  | Meaning                                                                                                                                                          |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/livez`                                                                | HTTP process can respond.                                                                                                                                        |
+| `/readyz` and `/healthz`                                                | Application initialization completed and a bounded MongoDB ping succeeded. Concurrent probes share one ping.                                                     |
+| Studio Settings → System Health                                         | Owner view of the latest verified checks, configuration gaps, document volume capacity and reported backup outcomes.                                             |
+| `http.metrics`                                                          | Production totals per minute, with completed requests, 5xx, login failures, disconnects and cumulative latency buckets. Long-lived session streams are excluded. |
+| `http.request`, `http.request.failure`                                  | Correlate each API result and any related failures by request ID.                                                                                                |
+| `mongo.readiness.*`, `documents.*`, `artifact.*`, `email.*`, `photos.*` | Dependency transitions and operational failures.                                                                                                                 |
+| `backup.failure`, `backup.success`                                      | Backup operator output. Have the job runner retain stdout and stderr.                                                                                            |
+| `frontend.error`                                                        | Opt-in category-only browser events. Enable `VITE_FRONTEND_ERROR_REPORTING=1` in the intended frontend builds and `SHREE_FRONTEND_ERROR_REPORTING=1` in the API. |
 
 Email and Cloudinary status uses recent successful verification or a real
 operation. Configured providers start Unverified and return to that state after 24 hours without an observation. Only the Owner's Verify action initiates a provider probe. SMTP requires authenticated TLS and Cloudinary uses the authenticated Admin API ping. A failed manual check reports Unavailable. Rate limiting or a failed normal operation reports Degraded. Checks have a 15-second response deadline and a 30-second per-provider cooldown.
@@ -97,14 +130,14 @@ operator host. Use one authorized runner and a read-only application database
 credential. Configure these values in a private operator-only file outside the
 checkout and outside all web roots.
 
-| Variable | Value |
-| --- | --- |
-| `SHREE_BACKUP_MONGO_URI_FILE` | Absolute path to an owner-readable regular file containing only the read-only source URI. |
-| `SHREE_BACKUP_MONGO_DB` | Exact application database name. |
-| `SHREE_BACKUP_DOCUMENTS` | Absolute path to the private immutable PDF archive. |
-| `SHREE_BACKUP_SCRATCH` | Owner-only directory on encrypted storage for temporary plaintext. |
-| `SHREE_BACKUP_DESTINATION` | Existing owner-only destination on separate storage with atomic directory creation and hard links. |
-| `SHREE_BACKUP_KEY_FILE` | Owner-only regular file with 32 random bytes in hex, held separately from archives. Escrow a recovery copy with the owner. |
+| Variable                      | Value                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `SHREE_BACKUP_MONGO_URI_FILE` | Absolute path to an owner-readable regular file containing only the read-only source URI.                                  |
+| `SHREE_BACKUP_MONGO_DB`       | Exact application database name.                                                                                           |
+| `SHREE_BACKUP_DOCUMENTS`      | Absolute path to the private immutable PDF archive.                                                                        |
+| `SHREE_BACKUP_SCRATCH`        | Owner-only directory on encrypted storage for temporary plaintext.                                                         |
+| `SHREE_BACKUP_DESTINATION`    | Existing owner-only destination on separate storage with atomic directory creation and hard links.                         |
+| `SHREE_BACKUP_KEY_FILE`       | Owner-only regular file with 32 random bytes in hex, held separately from archives. Escrow a recovery copy with the owner. |
 
 Pause all writers, wait for requests and render jobs to drain, and run the
 same noninteractive command manually or from an approved daily scheduler.

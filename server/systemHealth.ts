@@ -3,7 +3,12 @@ import { access, open, statfs, opendir, lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Db } from 'mongodb';
 import { environmentMode } from './environment.js';
-import { applicationVersion, errorDetails, serviceLog } from './serviceLog.js';
+import {
+  applicationVersion,
+  errorDetails,
+  serviceFailure,
+  serviceLog,
+} from './serviceLog.js';
 
 type Status =
   'operational' | 'degraded' | 'unavailable' | 'not-configured' | 'unverified';
@@ -261,6 +266,12 @@ export function systemHealth(
           checkedAt: new Date().toISOString(),
         });
       } catch (error) {
+        serviceFailure(
+          'warn',
+          name + '.verification.failure',
+          error,
+          name === 'email' ? { provider: options.emailProvider } : {},
+        );
         const code =
           (error as { http_code?: number; responseCode?: number })?.http_code ??
           (error as { responseCode?: number })?.responseCode;

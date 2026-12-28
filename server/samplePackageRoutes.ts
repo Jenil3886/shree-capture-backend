@@ -1,3 +1,4 @@
+import { requestFailure } from './serviceLog.js';
 import { packageTransferRoutes } from './packageTransfer.js';
 import { isProduction } from './environment.js';
 import { isDeepStrictEqual } from 'node:util';
@@ -1693,6 +1694,7 @@ export async function samplePackageRoutes(
   });
   const errors: ErrorRequestHandler = (error, _req, res, next) => {
     if (!(error instanceof WorkspaceError)) return next(error);
+    requestFailure(error);
     if (error.status === 503) res.set('Retry-After', '2');
     res.status(error.status).json({ message: error.message });
   };

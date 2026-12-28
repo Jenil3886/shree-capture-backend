@@ -1,6 +1,6 @@
 import { isProduction } from './environment.js';
 import { deliveryRules } from './packageDelivery.js';
-import { errorDetails, serviceLog } from './serviceLog.js';
+import { errorDetails, serviceFailure, serviceLog } from './serviceLog.js';
 import {
   claimNumber,
   nextSeriesNumber,
@@ -423,9 +423,8 @@ export function quotationService(
           await record(issue, 'pdf-ready', 'renderer', session);
       });
     } catch (error) {
-      serviceLog('warn', 'artifact.processing.failure', {
+      serviceFailure('warn', 'artifact.processing.failure', error, {
         operationId: lease,
-        ...errorDetails(error),
       });
       await c.quoteArtifacts.updateOne(
         { _id: key, lease },

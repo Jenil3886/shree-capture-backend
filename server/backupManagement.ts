@@ -20,7 +20,7 @@ import { z } from 'zod';
 import type { StudioCollections } from './database.js';
 import { withinLimit } from './authRateLimit.js';
 import { checkPassword } from './password.js';
-import { serviceLog } from './serviceLog.js';
+import { serviceFailure } from './serviceLog.js';
 
 export interface BackupDestination {
   name: string;
@@ -643,6 +643,9 @@ export function backupManagement(
       });
       res.json(await overview());
     } catch (error) {
+      serviceFailure('warn', 'backup.management.failure', error, {
+        action: 'policy',
+      });
       await collections.workspaceAudit
         .insertOne({
           actor,
@@ -652,14 +655,12 @@ export function backupManagement(
           category: 'security',
         })
         .catch(() => {});
-      res
-        .status(409)
-        .json({
-          message:
-            error instanceof Refusal
-              ? error.message
-              : 'Could not save backup protection settings.',
-        });
+      res.status(409).json({
+        message:
+          error instanceof Refusal
+            ? error.message
+            : 'Could not save backup protection settings.',
+      });
     }
   });
   router.post('/plan', async (req, res) => {
@@ -680,7 +681,10 @@ export function backupManagement(
         await rename(pending, file);
       });
       res.json(await overview());
-    } catch {
+    } catch (error) {
+      serviceFailure('warn', 'backup.management.failure', error, {
+        action: 'plan',
+      });
       res.status(409).json({
         message: 'Could not save the plan. Check the destination and job lock.',
       });
@@ -832,7 +836,10 @@ export function backupManagement(
       });
       if (action !== 'download') res.json(await overview());
     } catch (error) {
-      serviceLog('warn', 'backup.management.failure', { action, removed });
+      serviceFailure('warn', 'backup.management.failure', error, {
+        action,
+        removed,
+      });
       await audit(action, 'failure', target).catch(() => {});
       if (!res.headersSent)
         res.status(409).json({

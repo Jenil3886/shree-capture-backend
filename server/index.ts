@@ -3,6 +3,7 @@ import { prepareQuotationRuntime } from './quotationArtifacts.js';
 import { environmentMode, isLoopbackMongoUri } from './environment.js';
 import { emailDelivery } from './emailDelivery.js';
 import { randomUUID } from 'node:crypto';
+import { observeRequest } from './httpLog.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeSync } from 'node:fs';
@@ -18,7 +19,7 @@ class ConfigurationError extends Error {}
 
 // An unhandled failure must terminate the process. Emit only the safe event
 // instead of Node's default exception text, cause and stack.
-process.on('uncaughtException', (error, origin) => {
+function fatal(error: unknown, origin: string) {
   try {
     writeSync(
       2,
@@ -31,7 +32,11 @@ process.on('uncaughtException', (error, origin) => {
   } finally {
     process.exit(1);
   }
-});
+}
+process.on('uncaughtException', fatal);
+process.on('unhandledRejection', (reason) =>
+  fatal(reason, 'unhandledRejection'),
+);
 
 const env = process.env;
 const warning = Number(env.SHREE_STORAGE_WARNING_PERCENT ?? 80);
@@ -214,7 +219,11 @@ const server = createServer(
       return;
     }
     const live = req.url?.split('?')[0] === '/livez' && !startup.signal.aborted;
-    sendStatus(res, live);
+    if (/^\/api(?:[/?]|$)/i.test(req.url ?? '')) {
+      observeRequest(req, res, { origin, studioOrigin, quotationOrigin }, () =>
+        sendStatus(res, false),
+      );
+    } else sendStatus(res, live);
   },
 );
 
@@ -223,7 +232,7 @@ function sendStatus(res: ServerResponse, live: boolean) {
     'Cache-Control': 'no-store',
     'Content-Type': 'application/json; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
-    'X-Request-ID': randomUUID(),
+    'X-Request-ID': String(res.getHeader('X-Request-ID') ?? randomUUID()),
     ...(!live && { 'Retry-After': '2' }),
   });
   res.end(JSON.stringify({ status: live ? 'ok' : 'unavailable' }));
@@ -367,7 +376,7 @@ async function initialize() {
 
 server.listen(port, host, () => {
   serviceLog('info', 'http.listening', {
-    host,
+    host: /^[a-zA-Z0-9.:-]+$/.test(host) ? host : undefined,
     port,
     durationMs: Math.round(performance.now() - started),
   });

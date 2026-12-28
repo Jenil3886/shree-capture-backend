@@ -1,4 +1,4 @@
-import { serviceLog } from './serviceLog.js';
+import { serviceFailure, serviceLog } from './serviceLog.js';
 import { canInvite } from './permissions.js';
 import { securityNotice } from './invitation.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -518,11 +518,16 @@ export function workspaceAccessRoutes(
         return;
       }
       res.status(202).json(confirmed);
-      void delivery.catch(() => {
-        serviceLog('error', 'email.access.database-operation-failed', {
-          requestId,
-          purpose,
-        });
+      void delivery.catch((error: unknown) => {
+        serviceFailure(
+          'error',
+          'email.access.database-operation-failed',
+          error,
+          {
+            requestId,
+            purpose,
+          },
+        );
       });
     });
 
@@ -689,7 +694,7 @@ function logEmailFailure(
     smtp.responseCode <= 599
       ? smtp.responseCode
       : undefined;
-  serviceLog('warn', 'email.access.failure', {
+  serviceFailure('warn', 'email.access.failure', error, {
     requestId,
     purpose,
     stage: event,

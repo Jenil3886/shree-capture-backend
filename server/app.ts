@@ -15,8 +15,13 @@ import {
   publicQuotationRoutes,
   staffQuotationRoutes,
 } from './quotationRoutes.js';
-import { randomUUID } from 'node:crypto';
-import { errorDetails, serviceLog } from './serviceLog.js';
+import { installRequestLogging } from './httpLog.js';
+import {
+  errorDetails,
+  requestFailure,
+  serviceFailure,
+  serviceLog,
+} from './serviceLog.js';
 import { backupManagement, type BackupConfig } from './backupManagement.js';
 import { systemHealth } from './systemHealth.js';
 
@@ -77,9 +82,11 @@ export async function createApp({
   frontendErrorReporting?: boolean;
 }) {
   const app = express();
-  const logLocalRequests =
-    environmentMode() === 'development' &&
-    process.env.SHREE_DEV_REQUEST_LOG === '1';
+  installRequestLogging(app, {
+    origin: auth.origin,
+    studioOrigin: auth.studioOrigin,
+    quotationOrigin: quotationRuntime?.origin,
+  });
   const collections = studioCollections(db);
   if (
     clientEnquiryEpoch !== undefined &&
@@ -182,7 +189,9 @@ export async function createApp({
         return result;
       } catch (error) {
         health.observe('email', false);
-        serviceLog('warn', 'email.' + event + '.failure', errorDetails(error));
+        serviceFailure('warn', 'email.' + event + '.failure', error, {
+          provider: emailProvider,
+        });
         throw error;
       }
     }
@@ -203,7 +212,7 @@ export async function createApp({
         return bytes;
       } catch (error) {
         health.observe('renderer', false);
-        serviceLog('warn', 'documents.render.failure', errorDetails(error));
+        serviceFailure('warn', 'documents.render.failure', error);
         throw error;
       }
     }
@@ -258,101 +267,13 @@ export async function createApp({
   );
 
   app.disable('x-powered-by');
-  let windowStarted = Date.now();
-  let apiMetrics = {
-    completed: 0,
-    disconnected: 0,
-    serverErrors: 0,
-    authFailures: 0,
-    over250ms: 0,
-    over1s: 0,
-    over2s: 0,
-  };
-  if (isProduction()) {
-    const interval = setInterval(() => {
-      const { completed, disconnected } = apiMetrics;
-      if (completed || disconnected)
-        serviceLog('info', 'http.metrics', {
-          windowSeconds: Math.round((Date.now() - windowStarted) / 1000),
-          ...apiMetrics,
-        });
-      windowStarted = Date.now();
-      apiMetrics = {
-        completed: 0,
-        disconnected: 0,
-        serverErrors: 0,
-        authFailures: 0,
-        over250ms: 0,
-        over1s: 0,
-        over2s: 0,
-      };
-    }, 60_000);
-    interval.unref();
-    app.once('shutdown', () => clearInterval(interval));
-  }
-  app.use((req, res, next) => {
+  app.use((_req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       'Content-Security-Policy-Report-Only':
         "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data:",
     });
-    const area = req.path.split('/')[2]?.toLowerCase();
-    if (req.path === '/api' || req.path.startsWith('/api/')) {
-      const requestId = randomUUID();
-      res.locals.requestId = requestId;
-      res.set('X-Request-ID', requestId);
-      const service = [
-        'workspace',
-        'studio',
-        'enquiries',
-        'photos',
-        'quotation',
-        'packages',
-      ].includes(area)
-        ? area
-        : 'other';
-      const started = performance.now();
-      const sessionStream = req.path.endsWith('/session/changes');
-      const login =
-        req.method === 'POST' &&
-        /^\/api\/(?:studio|workspace)\/login\/?$/i.test(req.path);
-      res.once('close', () => {
-        const durationMs = Math.round(performance.now() - started);
-        const disconnected = !res.writableFinished;
-        if (!sessionStream && isProduction()) {
-          if (disconnected) apiMetrics.disconnected++;
-          else {
-            apiMetrics.completed++;
-            if (res.statusCode >= 500) apiMetrics.serverErrors++;
-            if (login && res.statusCode === 401) apiMetrics.authFailures++;
-            if (durationMs > 250) apiMetrics.over250ms++;
-            if (durationMs > 1_000) apiMetrics.over1s++;
-            if (durationMs > 2_000) apiMetrics.over2s++;
-          }
-        }
-        const failed =
-          res.statusCode >= 500 ||
-          [403, 429].includes(res.statusCode) ||
-          (login && res.statusCode === 401) ||
-          (service === 'quotation' && res.statusCode >= 400);
-        if (
-          failed ||
-          logLocalRequests ||
-          (!sessionStream && (disconnected || durationMs >= 2_000))
-        ) {
-          serviceLog(failed || disconnected ? 'warn' : 'info', 'http.request', {
-            requestId,
-            service,
-            ...(login && { operation: 'login' }),
-            ...(logLocalRequests && { method: req.method }),
-            status: disconnected ? undefined : res.statusCode,
-            disconnected,
-            durationMs,
-          });
-        }
-      });
-    }
     next();
   });
   app.set('trust proxy', trustProxy);
@@ -585,6 +506,7 @@ export async function createApp({
   });
 
   const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
+    requestFailure(error);
     if (res.headersSent) {
       _next(new Error('Request failed after the response began.'));
       return;
@@ -621,10 +543,6 @@ export async function createApp({
       ].includes(error?.name) ||
       // Session read deadlines use a DOM TimeoutError from the Mongo driver.
       (error instanceof DOMException && error.name === 'TimeoutError');
-    serviceLog(unavailable ? 'warn' : 'error', 'http.request.failure', {
-      requestId: res.locals.requestId,
-      ...errorDetails(error),
-    });
     if (unavailable) res.set('Retry-After', '2');
     res.status(unavailable ? 503 : 500).json({
       message:

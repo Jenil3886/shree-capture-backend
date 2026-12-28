@@ -1,3 +1,4 @@
+import { requestFailure } from './serviceLog.js';
 import { operationsRoutes } from './operations.js';
 import { salesRoutes } from './sales.js';
 import { clientRoutes } from './clients.js';
@@ -1677,6 +1678,7 @@ export function workspaceRecords(
         next(error);
         return;
       }
+      requestFailure(error);
       res.status(error.status).json({ message: error.message });
     },
   );
