@@ -12,6 +12,7 @@ import { createApp } from './frontendFixture.js';
 import { mountHostedFrontends } from './frontendFixture.js';
 import { studioCollections } from '../server/database.js';
 import { hashPassword } from '../server/password.js';
+import { initialPhotos } from '../server/seedData.js';
 
 async function fixtures() {
   const root = await mkdtemp(join(tmpdir(), 'shree-frontends-'));
@@ -152,6 +153,9 @@ test(
           async remove() {},
         },
       });
+      // Model a production database where the development seed never ran.
+      const photos = studioCollections(db).photos;
+      await photos.deleteMany({});
       const { server, base } = await listen(app);
       const login = (path: string, origin = studioOrigin) =>
         fetch(base + path, {
@@ -160,6 +164,36 @@ test(
           body: JSON.stringify({ email, password }),
         });
       try {
+        assert.equal(initialPhotos.length, 29);
+        const list = () =>
+          fetch(base + '/api/photos').then((response) => {
+            assert.equal(response.status, 200);
+            return response.json();
+          });
+        assert.deepEqual(await list(), initialPhotos);
+        assert.equal(await photos.countDocuments(), 0);
+        const preserved = {
+          _id: 'home:collection:wedding',
+          src: 'https://images.example.test/approved.webp',
+          publicId: 'fixture/approved',
+          alt: 'Existing replacement',
+          crop: 'top' as const,
+          width: 24,
+          height: 24,
+          revision: 3,
+        };
+        await photos.insertOne(preserved);
+        const { _id: id, ...saved } = preserved;
+        const withOverride = await list();
+        assert.equal(withOverride.length, 29);
+        assert.deepEqual(
+          withOverride.find((photo: { id: string }) => photo.id === id),
+          {
+            id,
+            ...saved,
+          },
+        );
+        assert.equal(await photos.countDocuments(), 1);
         for (const path of [
           '/api/workspace/records',
           '/api/workspace/documents/example',
@@ -245,7 +279,7 @@ test(
             'photo.png',
           );
           form.set('alt', 'Fixture photo');
-          form.set('crop', 'center');
+          form.set('crop', 'bottom');
           form.set('revision', '0');
           return form;
         };
@@ -279,7 +313,19 @@ test(
         }
         const replaced = await firstUpload;
         assert.equal(replaced.status, 200);
-        assert.equal((await replaced.json()).revision, 1);
+        const savedHero = await replaced.json();
+        assert.equal(savedHero.revision, 1);
+        assert.equal(savedHero.crop, 'bottom');
+        assert.equal(
+          savedHero.src,
+          'https://images.example.test/replacement.webp',
+        );
+        assert.equal((await replace()).status, 409);
+        const after = await list();
+        assert.equal(after.length, 29);
+        assert.deepEqual(after[0], savedHero);
+        assert.deepEqual(await photos.findOne({ _id: id }), preserved);
+        assert.equal(await photos.countDocuments(), 2);
 
         const logout = await fetch(base + '/api/studio/logout', {
           method: 'POST',

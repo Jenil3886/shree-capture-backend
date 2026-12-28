@@ -13,7 +13,7 @@ import { publicPhoto, type StudioCollections } from './database.js';
 import { errorDetails, serviceLog } from './serviceLog.js';
 import type { PhotoStorage } from './services/cloudinary.js';
 
-const placementIds = new Set(initialPhotos.map((photo) => photo.id));
+const catalogue = new Map(initialPhotos.map((photo) => [photo.id, photo]));
 
 const acceptedFormats = ['jpeg', 'png', 'webp'];
 const multipart = multer({
@@ -69,14 +69,16 @@ export function photoRoutes(
   }
 
   router.get('/', async (_req, res) => {
-    const documents = await photos.find().toArray();
-    res
-      .set('Cache-Control', 'no-cache')
-      .json(
-        documents
-          .filter((photo) => placementIds.has(photo._id))
-          .map(publicPhoto),
-      );
+    const documents = await photos
+      .find({ _id: { $in: [...catalogue.keys()] } })
+      .toArray();
+    const savedById = new Map(documents.map((photo) => [photo._id, photo]));
+    res.set('Cache-Control', 'no-cache').json(
+      initialPhotos.map((placement) => {
+        const saved = savedById.get(placement.id);
+        return saved ? publicPhoto(saved) : placement;
+      }),
+    );
   });
 
   router.use((req, res, next) => {
@@ -99,7 +101,8 @@ export function photoRoutes(
   };
   const upload: RequestHandler = async (req, res) => {
     const id = req.params.id;
-    if (typeof id !== 'string' || !placementIds.has(id)) {
+    const placement = typeof id === 'string' ? catalogue.get(id) : undefined;
+    if (!placement) {
       res.status(404).json({ message: 'Photo placement not found.' });
       return;
     }
@@ -125,16 +128,12 @@ export function photoRoutes(
       return;
     }
     const revision = Number(revisionInput);
-    const previous = await photos.findOne({ _id: id });
-    if (!previous) {
-      res.status(404).json({ message: 'Photo placement not found.' });
-      return;
-    }
+    const previous = await photos.findOne({ _id: placement.id });
     const conflict = {
       message:
         'This photo was changed by another editor. Refresh the page before trying again.',
     };
-    if (previous.revision !== revision) {
+    if ((previous?.revision ?? placement.revision) !== revision) {
       res.status(409).json(conflict);
       return;
     }
@@ -171,16 +170,35 @@ export function photoRoutes(
 
     let saved;
     try {
-      // Each public ID is written once. Only the request that owns this revision can replace it.
-      saved = await photos.findOneAndUpdate(
-        { _id: id, revision },
-        {
-          $set: { ...asset, publicId, alt: alt.trim(), crop },
-          $inc: { revision: 1 },
-        },
-        { returnDocument: 'after' },
-      );
+      const replacement = { ...asset, publicId, alt: alt.trim(), crop };
+      if (previous) {
+        // Only the request that owns this revision can replace an existing record.
+        saved = await photos.findOneAndUpdate(
+          { _id: placement.id, revision },
+          { $set: replacement, $inc: { revision: 1 } },
+          { returnDocument: 'after' },
+        );
+      } else {
+        // Reading the catalogue never writes defaults. The first replacement
+        // claims the stable placement ID, guarded by MongoDB's unique _id.
+        const first = {
+          _id: placement.id,
+          ...replacement,
+          revision: revision + 1,
+        };
+        await photos.insertOne(first);
+        saved = first;
+      }
     } catch (error) {
+      if (
+        !previous &&
+        error instanceof MongoServerError &&
+        error.code === 11000
+      ) {
+        await removeIfUnused(publicId, res.locals.requestId);
+        res.status(409).json(conflict);
+        return;
+      }
       if (error instanceof MongoServerError && error.code === 121) {
         await removeIfUnused(publicId, res.locals.requestId);
         res.status(503).json({
@@ -191,7 +209,9 @@ export function photoRoutes(
       }
 
       // A database timeout may have followed a successful write. Never delete an asset with an uncertain outcome.
-      saved = await photos.findOne({ _id: id, publicId }).catch(() => null);
+      saved = await photos
+        .findOne({ _id: placement.id, publicId })
+        .catch(() => null);
       if (!saved) {
         serviceLog('warn', 'photos.save.unconfirmed', {
           requestId: res.locals.requestId,
@@ -211,7 +231,7 @@ export function photoRoutes(
     }
 
     res.json(publicPhoto(saved));
-    if (previous.publicId)
+    if (previous?.publicId)
       void removeIfUnused(previous.publicId, res.locals.requestId);
   };
 
