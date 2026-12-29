@@ -123,7 +123,13 @@ test(
     // Leave the Mongo driver waiting long enough to exercise its retry path.
     await delay(5_800);
     if (!baseline) {
-      assert.ok((await listening) < 5_000);
+      const elapsed = await listening;
+      t.diagnostic(
+        'Listener reached /livez in ' +
+          elapsed +
+          ' ms with MongoDB unavailable',
+      );
+      assert.ok(elapsed < 5_000);
       assert.equal((await get('/readyz')).status, 503);
       const starting = await get('/api/workspace/session');
       assert.equal(starting.status, 503);

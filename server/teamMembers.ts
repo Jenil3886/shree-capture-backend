@@ -12,8 +12,13 @@ import type { StudioCollections } from './database.js';
 import { blankWorkspace, WorkspaceError } from './workspaceCommands.js';
 import type { Settings, StudioData } from './workspaceModel.js';
 import { customGrant } from './iamRecords.js';
-import { verifyCustomWrite } from './iamRoles.js';
-import { hasPermission } from './permissions.js';
+import {
+  lockAccess,
+  invitationRoleSelection,
+  validRoleSelection,
+  verifyCustomWrite,
+} from './iamRoles.js';
+import { hasPermission, workspaceRoleNames } from './permissions.js';
 import { issueInvitation } from './invitation.js';
 import { isValidEmail, normalizeEmail } from './password.js';
 import { withinLimit } from './authRateLimit.js';
@@ -414,19 +419,32 @@ export function memberRoutes(
     const invitation =
       owner && !account
         ? await workspaceInvitations.findOne(
-            { memberId: m.id, status: { $in: ['pending', 'expired'] } },
+            {
+              memberId: m.id,
+              status: { $in: ['pending', 'expired', 'revoked'] },
+            },
             {
               projection: {
                 email: 1,
                 role: 1,
                 status: 1,
                 delivery: 1,
+                accessRoleId: 1,
                 expiresAt: 1,
               },
               sort: { createdAt: -1 },
             },
           )
         : null;
+    const roleId = account?.accessRoleId ?? invitation?.accessRoleId;
+    const roleName = roleId
+      ? (
+          await collections.accessRoles.findOne(
+            { _id: roleId },
+            { projection: { name: 1 } },
+          )
+        )?.name
+      : undefined;
     const day = today();
     const work = custom ? [] : workFor(data, m);
     for (const a of custom
@@ -510,6 +528,7 @@ export function memberRoutes(
         account: account && {
           email: account.emailNormalized,
           role: account.role,
+          roleName: roleName ?? workspaceRoleNames[account.role],
           accessRoleId:
             account.role === 'custom' ? account.accessRoleId : undefined,
           status: account.status ?? 'active',
@@ -518,8 +537,12 @@ export function memberRoutes(
           id: invitation._id,
           email: invitation.email,
           role: invitation.role,
+          roleName: roleName ?? workspaceRoleNames[invitation.role],
           status:
-            invitation.expiresAt <= new Date() ? 'expired' : invitation.status,
+            invitation.status === 'pending' &&
+            invitation.expiresAt <= new Date()
+              ? 'expired'
+              : invitation.status,
           delivery: invitation.delivery,
           expiresAt: invitation.expiresAt,
         },
@@ -777,18 +800,16 @@ export function memberRoutes(
     const { email: actor, role: actorRole } = res.locals.workspaceActor;
     if (actorRole !== 'owner')
       throw new WorkspaceError(403, 'Only the Owner can enable Studio access.');
-    const input = z
-      .strictObject({
-        role: z.enum(['manager', 'editor', 'portfolio-editor', 'custom']),
-        accessRoleId: z.string().uuid().optional(),
+    const input = invitationRoleSelection
+      .extend({
         currentPassword: z.string().max(256),
+        invitationId: z.string().uuid().optional(),
       })
       .safeParse(req.body);
-    if (!input.success)
+    if (!input.success || !validRoleSelection(input.data))
       throw new WorkspaceError(422, 'Choose a Studio access role.');
-    const { role, currentPassword, accessRoleId } = input.data;
-    if ((role === 'custom') !== Boolean(accessRoleId))
-      throw new WorkspaceError(422, 'Choose a custom access role.');
+    const { currentPassword, invitationId, ...selection } = input.data;
+    const { role, accessRoleId } = selection;
     const revision = res.locals.accountRevision;
     await verify(actor, currentPassword);
     if (!(await withinLimit(collections.limits, 'invite:' + actor, 20)))
@@ -842,6 +863,7 @@ export function memberRoutes(
         );
         if (!existing) return { email, name: member.name };
         if (
+          invitationId ||
           existing.role !== role ||
           (role === 'custom' && existing.accessRoleId !== accessRoleId) ||
           existing.status === 'deactivated' ||
@@ -897,8 +919,8 @@ export function memberRoutes(
       memberId: id,
       actor,
       revision,
-      role,
-      accessRoleId,
+      ...selection,
+      replace: invitationId,
     });
     res.status(201).json(invitation);
   });
@@ -916,9 +938,23 @@ export function memberRoutes(
     const { email, link, currentPassword } = input.data;
     const actor = res.locals.workspaceActor.email;
     await verify(actor, currentPassword);
+    let changed = '';
     try {
       await client.withSession((session) =>
         session.withTransaction(async () => {
+          await lockAccess(collections, session);
+          if (
+            !(await users.findOne(
+              {
+                _id: actor,
+                role: 'owner',
+                revision: res.locals.accountRevision,
+                status: { $nin: ['suspended', 'deactivated'] },
+              },
+              { session },
+            ))
+          )
+            throw new WorkspaceError(403, 'Owner access changed.');
           const account = await users.findOne(
             { emailNormalized: email },
             { session },
@@ -938,9 +974,40 @@ export function memberRoutes(
               409,
               'Check the account link. Editor access is managed in Team & Access.',
             );
+          if (link) {
+            const profile = await collections.teamMembers.findOne(
+              { _id: id },
+              { session },
+            );
+            if (
+              !profile ||
+              (profile.email &&
+                profile.email.trim().toLowerCase() !==
+                  account.emailNormalized) ||
+              (await collections.teamMembers.findOne(
+                { _id: { $ne: id }, email: account.emailNormalized },
+                { session, collation: { locale: 'en', strength: 2 } },
+              ))
+            )
+              throw new WorkspaceError(
+                409,
+                'Check the member email and resolve duplicate profiles before linking.',
+              );
+          }
+          changed = account._id;
           await users.updateOne(
-            { _id: account._id },
-            link ? { $set: { memberId: id } } : { $unset: { memberId: '' } },
+            { _id: changed },
+            {
+              ...(link
+                ? { $set: { memberId: id } }
+                : { $unset: { memberId: '' as const } }),
+              $addToSet: { previousMemberIds: id },
+              $inc: { revision: 1 },
+            },
+            { session },
+          );
+          await collections.workspaceSessions.deleteMany(
+            { email: changed },
             { session },
           );
           await workspaceAudit.insertOne(
@@ -963,6 +1030,7 @@ export function memberRoutes(
         );
       throw e;
     }
+    recheckAccount(changed);
     res.status(204).end();
   });
   return router;

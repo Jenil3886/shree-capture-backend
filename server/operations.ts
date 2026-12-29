@@ -183,6 +183,9 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
         scopedGrant?.scope === 'all' &&
         scopedGrant.create &&
         customGrant(actor, 'clients')?.scope === 'all';
+      const today = new Date().toLocaleDateString('en-CA', {
+        timeZone: 'Asia/Kolkata',
+      });
       const calendarFields = eventFields + (dashboard ? '' : ' venue coverage');
       const { data, revision, assignments } = await client.withSession(
         (session) =>
@@ -207,6 +210,22 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
                       .find(
                         {
                           memberId: actor.memberId,
+                          ...(dashboard && {
+                            'scope.projectId': {
+                              $in: [
+                                ...snapshot.data.shoots
+                                  .filter((e) => e.date >= today)
+                                  .map((e) => e.id),
+                                ...snapshot.data.bookings
+                                  .filter(
+                                    (b) =>
+                                      b.status !== 'Cancelled' &&
+                                      b.events.some((e) => e.date >= today),
+                                  )
+                                  .map((b) => b.id),
+                              ],
+                            },
+                          }),
                           'scope.kind': { $in: ['booking', 'shoot'] },
                           status: {
                             $in: [
@@ -229,9 +248,6 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
             { readConcern: { level: 'snapshot' } },
           ),
       );
-      const today = new Date().toLocaleDateString('en-CA', {
-        timeZone: 'Asia/Kolkata',
-      });
       const key = (kind: string, project: string, event: string) =>
         JSON.stringify([kind, project, event]);
       const authorized = new Set(

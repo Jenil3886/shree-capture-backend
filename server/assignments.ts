@@ -1,3 +1,4 @@
+import { reviewConflicts } from './independentReview.js';
 import { captureAcceptance } from './teamPay.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Router } from 'express';
@@ -631,14 +632,13 @@ function allowDelegatedAssignment(
   operation: Operation,
 ) {
   const grant = customGrant(actor, 'assignments');
-  if (grant?.scope === 'own')
-    return (
-      grant.edit &&
-      operation.type === 'advance' &&
-      ['In progress', 'Submitted'].includes(operation.status) &&
-      !operation.compatible &&
-      !operation.reason
-    );
+  if (
+    grant &&
+    operation.type === 'advance' &&
+    !operation.reason &&
+    ['In progress', 'Submitted'].includes(operation.status)
+  )
+    return grant.edit && !operation.compatible;
   if (grant?.scope !== 'all' || !grant.details) return false;
   switch (operation.type) {
     case 'create':
@@ -719,26 +719,58 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
     const result = await client.withSession((session) =>
       session.withTransaction(async () => {
         let owned: Assignment | null = null;
+        const linked = identity.linkedMemberId;
         if (custom) {
           const affirmed = await verifyCustomWrite(
             c,
             session,
             res.locals as Parameters<typeof verifyCustomWrite>[2],
           );
-          if (!allowDelegatedAssignment(affirmed, operation))
-            throw new WorkspaceError(403, 'Assignment permission changed.');
           if (
-            customGrant(affirmed, 'assignments')?.scope === 'own' &&
-            operation.type === 'advance'
-          ) {
-            owned = await c.workAssignments.findOne(
-              { _id: operation.id, ...ownShootAssignments(affirmed.memberId) },
-              { session },
-            );
-            if (!owned)
-              throw new WorkspaceError(403, 'Assignment unavailable.');
-          }
+            !linked ||
+            linked !== affirmed.memberId ||
+            !allowDelegatedAssignment(affirmed, operation)
+          )
+            throw new WorkspaceError(403, 'Assignment permission changed.');
         }
+        if (
+          linked &&
+          operation.type === 'advance' &&
+          (operation.status === 'Submitted' ||
+            (operation.status === 'In progress' && !operation.reason))
+        ) {
+          owned = await c.workAssignments.findOne(
+            { _id: operation.id, ...ownShootAssignments(linked) },
+            { session },
+          );
+          if (!owned) throw new WorkspaceError(403, 'Assignment unavailable.');
+        }
+        if (
+          ((operation.type === 'advance' &&
+            (operation.status === 'Completed' ||
+              (operation.status === 'In progress' && operation.reason))) ||
+            (operation.type === 'replace' && operation.accepted?.length)) &&
+          (await c.workAssignments.findOne(
+            {
+              _id: operation.id,
+              memberId: {
+                $in: [
+                  ...(await reviewConflicts(
+                    c,
+                    session,
+                    identity.email,
+                    res.locals.accountRevision,
+                  )),
+                ],
+              },
+            },
+            { session },
+          ))
+        )
+          throw new WorkspaceError(
+            403,
+            'Another manager must review your work.',
+          );
         // Serialize reservations with roster edits and legacy schedule changes, including concurrent inserts.
         const workspace = await c.workspaceData.findOneAndUpdate(
           { _id: 'studio' },
@@ -775,7 +807,7 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
             );
         }
         if (
-          custom &&
+          linked &&
           !owned &&
           operation.type === 'advance' &&
           operation.status === 'In progress'

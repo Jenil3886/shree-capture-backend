@@ -1,5 +1,5 @@
-import { canInvite } from './permissions.js';
-import { activeRoleFilter } from './iamRoles.js';
+import { canInvite, workspaceRoleNames } from './permissions.js';
+import { selectedAccessRole, type RoleSelection } from './iamRoles.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { MongoClient } from 'mongodb';
 import type { StudioCollections, WorkspaceInvitation } from './database.js';
@@ -67,13 +67,20 @@ export async function issueInvitation(
     actor: string;
     name?: string;
     memberId?: string;
-    accessRoleId?: string;
     resend?: string;
+    replace?: string;
     bootstrap?: boolean;
     revision?: number;
-  },
+  } & Pick<
+    RoleSelection,
+    | 'accessRoleId'
+    | 'accessRoleRevision'
+    | 'templateId'
+    | 'roleDraft'
+    | 'personal'
+  >,
 ) {
-  const { role, actor, bootstrap, resend } = input;
+  const { role, actor, bootstrap, resend, replace } = input;
   const email = normalizeEmail(input.email);
   if (!isValidEmail(email))
     throw new WorkspaceError(422, 'Enter a valid email.');
@@ -127,33 +134,27 @@ export async function issueInvitation(
           );
           if (!admin || !canInvite(admin.role, role, admin.inviteAdmins))
             throw new WorkspaceError(403, 'You cannot invite this role.');
-          if (
-            role === 'custom' &&
-            (!input.memberId ||
-              !input.accessRoleId ||
-              !(await c.accessRoles.findOne(
-                { _id: input.accessRoleId, ...activeRoleFilter },
-                { session },
-              )))
-          )
+          if (replace && (admin.role !== 'owner' || !input.memberId))
             throw new WorkspaceError(
-              409,
-              'Choose an active custom role and a linked professional profile.',
+              403,
+              'Only the Owner can replace a linked member invitation.',
             );
-          if (resend) {
+          if (resend || replace) {
             const previous = await c.workspaceInvitations.findOne(
               {
-                _id: resend,
+                _id: resend ?? replace,
                 email,
-                role,
+                ...(replace
+                  ? { memberId: input.memberId, bootstrap: { $ne: true } }
+                  : { role }),
                 status: { $in: ['expired', 'pending'] },
               },
               { session },
             );
-            if (!previous || (prior && prior._id !== resend))
+            if (!previous || (prior && prior._id !== previous._id))
               throw new WorkspaceError(409, 'Invitation is no longer current.');
             await c.workspaceInvitations.updateOne(
-              { _id: resend },
+              { _id: previous._id },
               { $set: { status: 'revoked' } },
               { session },
             );
@@ -163,7 +164,7 @@ export async function issueInvitation(
               'Invitation already pending. Use Resend Invitation.',
             );
         }
-        if (prior)
+        if (prior && prior._id !== (resend ?? replace))
           await c.workspaceInvitations.updateOne(
             { _id: prior._id },
             {
@@ -218,6 +219,15 @@ export async function issueInvitation(
               );
           }
         }
+        if (role === 'custom' && !memberId)
+          throw new WorkspaceError(
+            409,
+            'Choose a linked professional profile.',
+          );
+        const accessRoleId =
+          role === 'custom'
+            ? await selectedAccessRole(c, session, input, actor, !!resend)
+            : undefined;
         const doc: WorkspaceInvitation = {
           _id: id,
           tokenHash: createHash('sha256').update(token).digest('hex'),
@@ -232,7 +242,7 @@ export async function issueInvitation(
           purpose: 'invite',
           delivery: 'sending',
           ...(memberId && { memberId }),
-          ...(role === 'custom' && { accessRoleId: input.accessRoleId }),
+          ...(accessRoleId && { accessRoleId }),
           ...(bootstrap && {
             bootstrap: true,
             attempts: (prior?.attempts ?? 0) + 1,
@@ -243,7 +253,7 @@ export async function issueInvitation(
           {
             action: bootstrap
               ? 'owner.initialize'
-              : resend
+              : resend || replace
                 ? 'invitation.resend'
                 : 'invitation.create',
             actor,
@@ -264,13 +274,15 @@ export async function issueInvitation(
   const title = bootstrap
     ? 'Set up your Studio Owner account'
     : 'Invitation to Shree Capture Studio';
-  const label = {
-    owner: 'Owner',
-    manager: 'Admin',
-    editor: 'Team Member',
-    'portfolio-editor': 'Portfolio Editor',
-    custom: 'a team member with a custom access role',
-  }[role];
+  const label =
+    (pending.accessRoleId &&
+      (
+        await c.accessRoles.findOne(
+          { _id: pending.accessRoleId },
+          { projection: { name: 1 } },
+        )
+      )?.name) ||
+    workspaceRoleNames[role];
   let sent: boolean;
   try {
     await access.mail.send(

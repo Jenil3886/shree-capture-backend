@@ -1,6 +1,7 @@
 // This allowlist admits requests to the native handlers. Each handler still
 // checks the operation, effective grant and record scope.
 const readRoutes = [
+  /^\/my-work$/,
   /^\/assignments(?:\/(?:schedule|availability|project\/[\da-f-]{36}|[\da-f-]{36}))?$/i,
   /^\/editing(?:\/(?:workload\/[\da-f-]{36}|[a-z0-9_-]{1,160}))?$/i,
   /^\/(?:clients|members)(?:\/[a-z0-9_-]{1,160})?$/i,

@@ -262,7 +262,10 @@ export function workspaceAuth(
           permissions: actor ? rolePermissions[role] : [],
           ...(!portfolio &&
             actor?.role === 'custom' &&
-            'access' in actor && { access: actor.access.grants }),
+            'access' in actor && {
+              access: actor.access.grants,
+              roleName: actor.roleName,
+            }),
           expiresAt,
         });
     };
@@ -322,6 +325,7 @@ export function workspaceAuth(
     const { session, account, actor } = resolved;
     res.locals.workspaceActor = {
       ...actor,
+      linkedMemberId: account.memberId,
       email: session.email,
       accountId: String(account._id),
     };
@@ -336,7 +340,10 @@ export function workspaceAuth(
       permissions: rolePermissions[role],
       ...(!portfolio &&
         actor.role === 'custom' &&
-        'access' in actor && { access: actor.access.grants }),
+        'access' in actor && {
+          access: actor.access.grants,
+          roleName: actor.roleName,
+        }),
       expiresAt: session.expiresAt,
     };
     if (readProfile) {
@@ -346,7 +353,9 @@ export function workspaceAuth(
       // A legacy login label may just repeat the email handle.
       const handleOnly =
         name?.toLowerCase() === account.emailNormalized.split('@')[0];
-      let memberId: string | undefined;
+      // Custom access was validated against the active professional profile,
+      // which can exist independently of the legacy settings roster.
+      let memberId = actor.role === 'custom' ? account.memberId : undefined;
       if (account.memberId) {
         const roster = await workspaceData.findOne(
           { _id: 'studio', 'data.settings.team.id': account.memberId },

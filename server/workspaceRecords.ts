@@ -31,6 +31,7 @@ import {
 } from './assignments.js';
 import { readReport, financialOverview } from './reporting.js';
 import { summarizeReport } from './reportSummary.js';
+import { personalWork } from './personalWork.js';
 import { teamPayRoutes } from './teamPay.js';
 import { allocateInOrder, billingRoutes, post, report } from './billing.js';
 import { editingRoutes, cancelEditing } from './editing.js';
@@ -349,6 +350,11 @@ export function workspaceRecords(
               { _id: current._id, revision: current.revision },
               {
                 $set: update,
+                ...(current.memberId &&
+                (unlink ||
+                  (update.memberId && update.memberId !== current.memberId))
+                  ? { $addToSet: { previousMemberIds: current.memberId } }
+                  : {}),
                 ...(unlink ? { $unset: { memberId: '' as const } } : {}),
                 $inc: { revision: 1 },
               },
@@ -621,6 +627,7 @@ export function workspaceRecords(
         !before.data.quotes.find((q) => q.id === operation.id)?.bookingId;
       if (
         delegated ||
+        operation.type === 'client.updateContact' ||
         converting ||
         recording ||
         savedCrew ||
@@ -881,7 +888,11 @@ export function workspaceRecords(
                 actor.email,
                 operation.reason,
               );
-            if (delegated && updated && operation.type !== 'quote.accept') {
+            if (
+              updated &&
+              ((delegated && operation.type !== 'quote.accept') ||
+                operation.type === 'client.updateContact')
+            ) {
               await workspaceAudit.insertOne(
                 {
                   actor: actor.email,
@@ -1004,6 +1015,7 @@ export function workspaceRecords(
     }
     res.set('Cache-Control', 'no-store').json(report);
   });
+  router.get('/my-work', personalWork(collections));
   router.get('/dashboard', async (req, res) => {
     const role = res.locals.workspaceActor.role;
     if (role !== 'owner' && role !== 'manager') return res.sendStatus(403);
@@ -1177,6 +1189,11 @@ export function workspaceRecords(
       return;
     }
     if (collections.pilotWriter) {
+      if (body.data.command.type === 'client.updateContact')
+        throw new WorkspaceError(
+          403,
+          'This action is unavailable under the rehearsal writer.',
+        );
       const result = await collections.pilotWriter.command(
         { ...body.data, epoch: collections.pilotWriter.epoch },
         res.locals.workspaceActor as Identity,
@@ -1190,7 +1207,7 @@ export function workspaceRecords(
       res.locals.workspaceActor as Identity,
     );
     if (
-      (body.data.command.type === 'client.create' ||
+      (body.data.command.type.startsWith('client.') ||
         /^(lead|quote|booking|delivery|payment|bill|shoot|settings|expense)\./.test(
           body.data.command.type,
         )) &&

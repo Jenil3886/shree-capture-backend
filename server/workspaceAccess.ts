@@ -136,7 +136,20 @@ export function workspaceAccessRoutes(
       });
       return;
     }
-    res.json({ email: invite.email, name: invite.name, role: invite.role });
+    const roleName =
+      invite.accessRoleId &&
+      (
+        await accessRoles.findOne(
+          { _id: invite.accessRoleId, kind: 'role', archived: false },
+          { projection: { name: 1 } },
+        )
+      )?.name;
+    res.json({
+      email: invite.email,
+      name: invite.name,
+      role: invite.role,
+      ...(roleName && { roleName }),
+    });
   });
 
   router.post('/invite/accept', async (req, res) => {

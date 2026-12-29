@@ -196,6 +196,11 @@ const settings = z.object({
 });
 export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('client.create'), client }),
+  z.strictObject({
+    type: z.literal('client.updateContact'),
+    id,
+    contact: client.pick({ name: true, phone: true, address: true }).strict(),
+  }),
   z.object({
     type: z.literal('lead.create'),
     client: client.optional(),
@@ -383,6 +388,7 @@ function issueBill(data: StudioData, b: Booking) {
 }
 
 export const delegatedLegacyCommands = [
+  'client.updateContact',
   'quote.save',
   'quote.issue',
   'quote.accept',
@@ -440,6 +446,21 @@ export function applyCommand(
       case 'client.create': {
         const record = { id: uid(), ...command.client };
         next.clients.push(record);
+        return { id: record.id };
+      }
+      case 'client.updateContact': {
+        const record = clientFor(next, command.id);
+        const phone = phoneKey(command.contact.phone);
+        if (
+          phone &&
+          phone !== phoneKey(record.phone) &&
+          next.clients.some(
+            (other) =>
+              other.id !== record.id && phoneKey(other.phone) === phone,
+          )
+        )
+          reject('This mobile number belongs to an existing client.');
+        Object.assign(record, command.contact);
         return { id: record.id };
       }
       case 'lead.create': {

@@ -23,6 +23,7 @@ export const permissionInventory = [
       'View associated client names for assigned projects, or the full contact directory with all-records access. Financial and project records require separate access.',
     actions: [
       { key: 'create', scopes: ['all'], label: 'Create clients' },
+      { key: 'contact', scopes: ['all'], label: 'Edit client contact details' },
       {
         key: 'edit',
         scopes: ['all'],
@@ -80,6 +81,7 @@ export const permissionInventory = [
         scopes: ['all'],
         requires: 'details',
         label: 'Access detailed proposals and their client snapshots',
+        requiresModule: 'clients',
       },
       {
         key: 'details',
@@ -90,12 +92,15 @@ export const permissionInventory = [
         key: 'create',
         scopes: ['all'],
         label: 'Create legacy estimate drafts',
+        requiresModule: 'clients',
         requires: 'details',
       },
       {
         key: 'revise',
         scopes: ['all'],
         label: 'Save legacy estimate revisions',
+        requiresModule: 'clients',
+        requiresModuleAction: 'edit',
         requires: 'details',
       },
       {
@@ -186,7 +191,12 @@ export const permissionInventory = [
     scopes: ['assigned', 'all'],
     nativeScopes: ['assigned', 'all'],
     actions: [
-      { key: 'create', scopes: ['all'], label: 'Create standalone shoots' },
+      {
+        key: 'create',
+        scopes: ['all'],
+        label: 'Create standalone shoots',
+        requiresModule: 'clients',
+      },
       {
         key: 'schedule',
         scopes: ['all'],
@@ -263,6 +273,7 @@ export const permissionInventory = [
         scopes: ['all'],
         requires: 'details',
         label: 'Create standalone editing jobs with authorized clients',
+        requiresModule: 'clients',
       },
       {
         key: 'plan',
@@ -365,6 +376,12 @@ export const permissionInventory = [
         scopes: ['all'],
         requires: 'details',
         label: 'Issue invoices and account statements',
+      },
+      {
+        key: 'refund',
+        scopes: ['all'],
+        requires: 'details',
+        label: 'Record a refund against an existing receipt',
       },
     ],
   },
@@ -507,6 +524,8 @@ const grant = z.strictObject({
   scope: scopes,
   export: z.boolean(),
   edit: z.boolean().optional(),
+  contact: z.boolean().optional(),
+  refund: z.boolean().optional(),
   plan: z.boolean().optional(),
   allocate: z.boolean().optional(),
   approve: z.boolean().optional(),
@@ -550,6 +569,8 @@ export const permissionSchema = z
         (
           [
             'edit',
+            'contact',
+            'refund',
             'plan',
             'allocate',
             'approve',
@@ -584,7 +605,11 @@ export const permissionSchema = z
               module.actions.some(
                 (option) =>
                   option.key === action &&
-                  (option.scopes as readonly string[]).includes(entry.scope) &&
+                  ((option.scopes as readonly string[]).includes(entry.scope) ||
+                    (action === 'edit' &&
+                      (key === 'assignments' || key === 'delivery') &&
+                      entry.scope === 'all' &&
+                      entry.details)) &&
                   (!('requires' in option) ||
                     !option.requires ||
                     entry[option.requires]),

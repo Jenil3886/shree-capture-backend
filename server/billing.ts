@@ -350,12 +350,14 @@ export function post(
   body: z.infer<typeof request>,
   actor: string,
   isOwner: boolean,
+  canRefund = false,
 ) {
   const op = body.operation,
     client = must(d.clients.find((c) => c.id === body.client));
   if (
     !isOwner &&
-    ['reverse', 'void', 'settle', 'release', 'timing'].includes(op.type)
+    ['reverse', 'void', 'settle', 'release', 'timing'].includes(op.type) &&
+    !(canRefund && op.type === 'reverse' && op.kind === 'Refund')
   )
     reject('Owner approval required.', 403);
   if (
@@ -804,6 +806,8 @@ function permitsBillingWrite(
       return grant.create === true;
     case 'allocate':
       return grant.allocate === true;
+    case 'reverse':
+      return operation.kind === 'Refund' && grant.refund === true;
     case 'agreement':
     case 'adjust':
     case 'draft':
@@ -976,7 +980,10 @@ export function billingRoutes(c: StudioCollections, client: MongoClient) {
     if (
       actor.role === 'custom' &&
       view?.export &&
-      (view.view !== 'expenses' || !customGrant(actor, 'expenses')?.export)
+      !(
+        (view.view === 'expenses' && customGrant(actor, 'expenses')?.export) ||
+        (view.view === 'history' && customGrant(actor, 'payments')?.export)
+      )
     )
       reject('This role cannot export these records.', 403);
 
@@ -1303,7 +1310,14 @@ export function billingRoutes(c: StudioCollections, client: MongoClient) {
           .toArray();
         await prepareDocumentSequences(c, w.data, session);
         const before = { ...w.data, documents: [...w.data.documents] };
-        const result = post(w.data, jobs, body, email, role === 'owner');
+        const result = post(
+          w.data,
+          jobs,
+          body,
+          email,
+          role === 'owner',
+          role === 'custom' && body.operation.type === 'reverse',
+        );
         await claimNewDocuments(c, session, before, w.data);
         const event = w.data.finance!.at(-1)!;
         if (

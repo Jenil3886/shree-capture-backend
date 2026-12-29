@@ -1,3 +1,4 @@
+import { reviewConflicts } from './independentReview.js';
 import { customGrant } from './iamRecords.js';
 import { verifyCustomWrite } from './iamRoles.js';
 import {
@@ -243,6 +244,57 @@ const sumLine = (lines: Split[], id: string) =>
   total(lines.filter((l) => l.assignment === id).map((l) => l.amount));
 
 // Original transfers never change. Later applications and reversals are separate postings.
+export async function personalPayments(
+  c: StudioCollections,
+  member: string,
+  page: number,
+  size: number,
+) {
+  const filter = { member, 'op.type': 'pay' };
+  const [payments, total] = await Promise.all([
+    c.teamLedger
+      .find(filter, {
+        projection: {
+          'op.type': 1,
+          'op.date': 1,
+          'op.lines': 1,
+          'op.amount': 1,
+        },
+      })
+      .sort({ seq: -1 })
+      .skip((page - 1) * size)
+      .limit(size)
+      .toArray(),
+    c.teamLedger.countDocuments(filter),
+  ]);
+  const reversals = payments.length
+    ? await c.teamLedger
+        .find(
+          {
+            member,
+            'op.type': 'reverse',
+            'op.source': { $in: payments.map((p) => p._id) },
+          },
+          {
+            projection: {
+              'op.type': 1,
+              'op.source': 1,
+              'op.kind': 1,
+              'op.amount': 1,
+              'op.assignment': 1,
+            },
+          },
+        )
+        .toArray()
+    : [];
+  return {
+    total,
+    items: transfers([...payments, ...reversals]).map(({ date, net }) => ({
+      date,
+      net,
+    })),
+  };
+}
 function transfers(events: Entry[]) {
   return events.flatMap((e) => {
     const p = e.op;
@@ -1400,6 +1452,16 @@ export function teamPayRoutes(c: StudioCollections, client: MongoClient) {
           if (!permitsTeamPayWrite(current, operation))
             return fail('Your team payment access changed.', 403);
         }
+        if (
+          operation.type !== 'issue' &&
+          (await reviewConflicts(c, s, actor, res.locals.accountRevision)).has(
+            member,
+          )
+        )
+          return fail(
+            'A different authorized account must manage your compensation.',
+            403,
+          );
         // Same write lock as operational acceptance, cancellations and roster changes.
         const w = await c.workspaceData.findOneAndUpdate(
           { _id: 'studio' },

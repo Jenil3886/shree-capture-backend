@@ -169,8 +169,8 @@ test(
       assert.equal(r.status, 200);
       return r.headers.get('set-cookie')!.split(';')[0];
     }
+    let manager = await login('manager');
     const owner = await login('owner'),
-      manager = await login('manager'),
       editor = await login('editor');
     const portfolio = await login('portfolio-editor');
     assert.equal((await call('members', portfolio)).status, 403);
@@ -456,6 +456,8 @@ test(
       (await call(path + '/account', owner, { ...link, link: false })).status,
       204,
     );
+    assert.equal((await call('session', manager)).status, 401);
+    manager = await login('manager');
     assert.equal((await call('session', editor)).status, 200);
     assert.equal(
       (await users.findOne({ _id: 'editor@example.test' }))?.memberId,
@@ -2913,10 +2915,36 @@ test(
           ).status,
           409,
         );
+        const impact = await call(roleUrl + roleId + '/impact', owner, {
+          name: definition.name,
+          description: '',
+          kind: 'role',
+          grants: {},
+          revision: 1,
+        });
+        assert.equal(impact.status, 200);
+        const review = await impact.json();
+        assert.ok(
+          review.people.some(
+            (p: { email: string; changed: boolean }) =>
+              p.email === email && p.changed,
+          ),
+        );
+        assert.equal(
+          (
+            await call(
+              roleUrl + roleId,
+              owner,
+              { ...definition, grants: {}, revision: 1 },
+              'PUT',
+            )
+          ).status,
+          409,
+        );
         const changed = await call(
           roleUrl + roleId,
           owner,
-          { ...definition, grants: {}, revision: 1 },
+          { ...definition, grants: {}, revision: 1, reviewToken: review.token },
           'PUT',
         );
         assert.equal(changed.status, 200);

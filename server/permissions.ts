@@ -1,6 +1,14 @@
 export type WorkspaceRole =
   'owner' | 'manager' | 'editor' | 'portfolio-editor' | 'custom';
 
+export const workspaceRoleNames: Record<WorkspaceRole, string> = {
+  owner: 'Owner',
+  manager: 'Admin',
+  editor: 'Team Member',
+  'portfolio-editor': 'Portfolio Editor',
+  custom: 'Custom Role',
+};
+
 export const rolePermissions: Record<WorkspaceRole, readonly string[]> = {
   owner: ['*'],
   custom: [],

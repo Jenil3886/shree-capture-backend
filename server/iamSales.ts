@@ -342,6 +342,11 @@ export function authorizeDelegatedCommand(
   if (!isDelegatedLegacyCommand(command.type)) return denied();
 
   switch (command.type) {
+    case 'client.updateContact':
+      if (clients?.scope !== 'all' || !clients.contact) return denied();
+      if (!data.clients.some(({ id }) => id === command.id))
+        throw new WorkspaceError(404, 'Client not found.');
+      return;
     case 'expense.create':
     case 'expense.pay': {
       const expenses = customGrant(actor, 'expenses');

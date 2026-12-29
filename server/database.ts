@@ -18,6 +18,7 @@ export interface WorkspaceAccount {
   role: import('./permissions.js').WorkspaceRole;
   accessRoleId?: string;
   memberId?: string;
+  previousMemberIds?: string[];
   // Empty string explicitly suppresses an inherited team portrait.
   profilePhoto?: string;
   profile?: {
@@ -187,6 +188,17 @@ export async function ensureStudioIndexes(collections: StudioCollections) {
       { unique: true, sparse: true },
     ),
     collections.teamLedger.createIndex({ member: 1, seq: 1 }),
+    collections.teamLedger.createIndex({ member: 1, 'op.type': 1, seq: -1 }),
+    collections.teamLedger.createIndex({ member: 1, 'op.source': 1 }),
+    collections.accessRoles.createIndex(
+      { 'personal.liveId': 1 },
+      { sparse: true },
+    ),
+    collections.workAssignments.createIndex({
+      memberId: 1,
+      status: 1,
+      'scope.kind': 1,
+    }),
     collections.teamLedger.createIndex({ seq: 1 }, { unique: true }),
     collections.workAssignments.createIndex(
       { crewPositionKey: 1 },

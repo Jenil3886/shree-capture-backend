@@ -1,3 +1,4 @@
+import { reviewConflicts } from './independentReview.js';
 import { syncDates, type Workflow } from './commitments.js';
 import { captureAcceptance } from './teamPay.js';
 import { randomUUID as uid, createHash } from 'node:crypto';
@@ -945,10 +946,8 @@ function mayPerformEditing(
   op: Op,
 ) {
   const grant = customGrant(actor, 'delivery');
-  if (grant?.scope === 'assigned')
-    return (
-      !!actor.memberId && grant.edit && ['start', 'submit'].includes(op.type)
-    );
+  if (grant && ['start', 'submit'].includes(op.type))
+    return !!actor.memberId && grant.edit;
   if (!canManageEditing(actor) || !grant) return false;
   switch (op.type) {
     case 'create': {
@@ -1016,8 +1015,12 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
     const identity = res.locals.workspaceActor;
     const { role, memberId, email: actor } = identity;
     const custom = role === 'custom';
-    const scopedEditor = custom && !canManageEditing(identity);
-    const editor = role === 'editor' || scopedEditor ? memberId : undefined;
+    const editor =
+      role === 'editor'
+        ? memberId
+        : ['start', 'submit'].includes(op.type)
+          ? identity.linkedMemberId
+          : undefined;
     if (
       (custom
         ? !mayPerformEditing(identity, op)
@@ -1144,6 +1147,36 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
               { session },
             )
             .toArray();
+          if (
+            op.type === 'accept' ||
+            op.type === 'return' ||
+            op.type === 'approve' ||
+            (op.type === 'deliver' && op.approval)
+          ) {
+            const conflicts = await reviewConflicts(
+              c,
+              session,
+              identity.email,
+              res.locals.accountRevision,
+            );
+            const batch =
+              'batch' in op
+                ? job.outputs
+                    .find((o) => o.id === op.output)
+                    ?.batches.find((b) => b.id === op.batch)
+                : undefined;
+            if (
+              tasks.some(
+                (a) =>
+                  a.memberId &&
+                  conflicts.has(a.memberId) &&
+                  ('task' in op
+                    ? a._id === op.task
+                    : a._id === batch?.task || a.editing?.batch === op.batch),
+              )
+            )
+              fail('Another manager must review your work.', 403);
+          }
           const prior = new Map(tasks.map((a) => [a._id, a.revision]));
           await update(c, session, data, job, tasks, op, actor, editor);
           for (const a of tasks)
