@@ -23,7 +23,8 @@ import {
 } from './workspaceAccess.js';
 import {
   checkPassword,
-  passwordPolicy,
+  passwordRequirements,
+  validNewPassword,
   hashPassword,
   isAcceptablePassword,
   isValidEmail,
@@ -620,16 +621,12 @@ export function workspaceAuth(
       res.status(403).json({ message: 'Check your current password.' });
       return;
     }
-    if (
-      typeof password !== 'string' ||
-      !passwordPolicy(password) ||
-      password !== confirmation ||
-      password === currentPassword
-    ) {
-      res.status(422).json({
-        message:
-          'Use matching new passwords of at least 15 characters and at most 256 bytes.',
-      });
+    if (!validNewPassword(password, confirmation)) {
+      res.status(422).json({ message: passwordRequirements });
+      return;
+    }
+    if (password === currentPassword) {
+      res.status(422).json({ message: 'Choose a different password.' });
       return;
     }
     const passwordHash = await hashPassword(password);

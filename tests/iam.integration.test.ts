@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { hashPassword } from '../server/password.js';
+import { hashPassword, validNewPassword } from '../server/password.js';
 
 const mongoUri = process.env.IAM_TEST_MONGODB_URI;
 const it = mongoUri ? test : test.skip;
@@ -13,6 +13,22 @@ const siteOrigin = 'http://localhost:5175';
 const studioOrigin = 'http://localhost:5181';
 
 type SentMail = { email: string; subject: string; text: string };
+
+test('new passwords count Unicode code points and limit UTF-8 bytes', () => {
+  for (const [password, valid] of [
+    ['x'.repeat(7), false],
+    ['x'.repeat(8), true],
+    ['x'.repeat(10), true],
+    ['𐐀'.repeat(7), false],
+    ['𐐀'.repeat(8), true],
+    ['𐐀'.repeat(64), true],
+    ['𐐀'.repeat(64) + 'x', false],
+  ] as const) {
+    assert.equal(validNewPassword(password, password), valid);
+  }
+  assert.equal(validNewPassword('a'.repeat(8), 'b'.repeat(8)), false);
+  assert.equal(validNewPassword(null, null), false);
+});
 
 async function waitFor<T>(get: () => T | undefined): Promise<T> {
   for (let i = 0; i < 50; i++) {
@@ -104,6 +120,23 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
       );
     const requestSetup = (email: string) =>
       call('/workspace/access/setup/request', { email });
+    const policy = await fetch(base + '/workspace/access/password-policy');
+    assert.equal(policy.status, 200);
+    assert.equal(policy.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await policy.json(), { minCharacters: 8, maxBytes: 256 });
+    async function rejectShortPassword(path: string, token: string) {
+      const password = 'x'.repeat(7);
+      const response = await call('/workspace/access/' + path, {
+        token,
+        password,
+        confirmation: password,
+      });
+      assert.equal(response.status, 422);
+      assert.match(
+        (await response.json()).message,
+        /8 characters.*256 UTF-8 bytes/,
+      );
+    }
     const users = db.collection('users');
     const setupLinks = db.collection<{
       _id: string;
@@ -192,6 +225,8 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
       (await call('/workspace/access/setup/verify', { token })).status,
       204,
     );
+    await rejectShortPassword('setup/complete', token);
+    assert.equal(await users.countDocuments(), 0);
     const results = await Promise.all([complete(token), complete(competing)]);
     assert.deepEqual(results.map(({ status }) => status).sort(), [200, 410]);
     const setupResponse = results.find(({ status }) => status === 200)!;
@@ -253,6 +288,7 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
     });
     assert.equal(inviteCheck.status, 200);
     assert.equal((await inviteCheck.json()).role, 'manager');
+    await rejectShortPassword('invite/accept', inviteToken);
     const invited = await call(
       '/workspace/access/invite/accept',
       {
@@ -633,6 +669,7 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
         .status,
       204,
     );
+    await rejectShortPassword('reset/complete', resetToken);
     const resetResponse = await call('/workspace/access/reset/complete', {
       token: resetToken,
       password: 'Owner-password-285!',
@@ -863,6 +900,7 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
 });
 
 it('migrates a legacy password account and preserves its ID and credentials on restart', async () => {
+  const legacyPassword = 'x'.repeat(7);
   const client = new MongoClient(mongoUri!, { serverSelectionTimeoutMS: 4000 });
   const db = client.db(`iam_migration_${randomUUID().replaceAll('-', '')}`);
   const account = {
@@ -870,7 +908,7 @@ it('migrates a legacy password account and preserves its ID and credentials on r
     role: 'owner',
     revision: 4,
     createdAt: new Date(),
-    passwordHash: await hashPassword('Existing-password-123'),
+    passwordHash: await hashPassword(legacyPassword),
   };
   const options = {
     db,
@@ -915,11 +953,38 @@ it('migrates a legacy password account and preserves its ID and credentials on r
           headers: { Origin: origin, 'Content-Type': 'application/json' },
           body: JSON.stringify({
             email: 'existing.owner@example.test',
-            password: 'Existing-password-123',
+            password: legacyPassword,
           }),
         });
         assert.equal(login.status, 200);
         assert.equal((await login.json()).role, 'owner');
+        assert.equal(
+          (await users.findOne())?.passwordHash,
+          account.passwordHash,
+        );
+        if (path === 'workspace') {
+          const cookie = login.headers.get('set-cookie')?.split(';')[0];
+          assert.ok(cookie);
+          const password = 'y'.repeat(7);
+          const change = await fetch(base + '/workspace/password/change', {
+            method: 'POST',
+            headers: {
+              Origin: origin,
+              Cookie: cookie,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              currentPassword: legacyPassword,
+              password,
+              confirmation: password,
+            }),
+          });
+          assert.equal(change.status, 422);
+          assert.equal(
+            (await users.findOne())?.passwordHash,
+            account.passwordHash,
+          );
+        }
       }
     } finally {
       const closed = once(server, 'close');

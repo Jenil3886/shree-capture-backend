@@ -14,7 +14,9 @@ import {
   hashPassword,
   isValidEmail,
   normalizeEmail,
-  passwordPolicy,
+  newPasswordPolicy,
+  passwordRequirements,
+  validNewPassword,
 } from './password.js';
 
 export interface WorkspaceAccessOptions {
@@ -93,6 +95,10 @@ export function workspaceAccessRoutes(
 ) {
   const router = Router();
 
+  router.get('/password-policy', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json(newPasswordPolicy);
+  });
+
   const validInvite = {
     workspace: 'studio',
     purpose: 'invite',
@@ -135,15 +141,8 @@ export function workspaceAccessRoutes(
   router.post('/invite/accept', async (req, res) => {
     const token = req.body?.token;
     const { password, confirmation } = req.body ?? {};
-    if (
-      typeof password !== 'string' ||
-      !passwordPolicy(password) ||
-      password !== confirmation
-    ) {
-      res.status(422).json({
-        message:
-          'Use matching passwords with at least 15 characters and at most 256 UTF-8 bytes.',
-      });
+    if (!validNewPassword(password, confirmation)) {
+      res.status(422).json({ message: passwordRequirements });
       return;
     }
     if (
@@ -563,15 +562,8 @@ export function workspaceAccessRoutes(
         return;
       }
       const { password, confirmation } = req.body;
-      if (
-        typeof password !== 'string' ||
-        !passwordPolicy(password) ||
-        password !== confirmation
-      ) {
-        res.status(422).json({
-          message:
-            'Use matching passwords with at least 15 characters and at most 256 UTF-8 bytes.',
-        });
+      if (!validNewPassword(password, confirmation)) {
+        res.status(422).json({ message: passwordRequirements });
         return;
       }
       const passwordHash = await hashPassword(password);

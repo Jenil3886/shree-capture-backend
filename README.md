@@ -95,6 +95,13 @@ links, and starts a normal session in a single transaction. Once any user
 exists, Studio shows password sign-in instead. Use **Forgot password?** for
 recovery and **Team & Access** to invite additional members.
 
+New passwords require at least 8 Unicode code points and at most 256 UTF-8
+bytes for setup, invitation acceptance, reset and password changes. The API
+enforces the same limits in all environments. Studio reads them from
+`GET /api/workspace/access/password-policy`, backed by `server/password.ts`.
+Sign-in verifies the existing Argon2id hash without applying the new-password
+minimum or rewriting stored credentials.
+
 On first startup, the backend copies password accounts from `workspaceAccounts`
 to `users` and records completion in the same transaction. It preserves IDs,
 password hashes, roles, roster references, account revisions and timestamps.
