@@ -1,6 +1,13 @@
 import type { ClientSession } from 'mongodb';
 import type { StudioCollections } from './database.js';
 import { documentDay } from './documentNames.js';
+import { assignedBookingIds } from './iamSales.js';
+import {
+  splits,
+  toPaise,
+  type DocumentRecord,
+  type StudioData,
+} from './workspaceModel.js';
 
 type RegisterRow = {
   id: string;
@@ -14,12 +21,64 @@ type RegisterRow = {
   status?: string;
 };
 
+export async function documentScope(
+  c: StudioCollections,
+  session: ClientSession,
+  data: StudioData | undefined,
+  assignedMember?: string,
+) {
+  const projects = assignedMember
+    ? await assignedBookingIds(c, assignedMember, session)
+    : undefined;
+  const bookings = new Map(
+    data?.bookings.map((booking) => [booking.id, booking]),
+  );
+  const estimates = new Map(data?.quotes.map((quote) => [quote.id, quote]));
+  const payments = new Map(
+    data?.payments.map((receipt) => [receipt.receiptId, receipt]),
+  );
+  const canReadBooking = (id?: string) =>
+    !projects ||
+    (!!id && projects.has(id) && bookings.get(id)?.status === 'Confirmed');
+  const canReadEstimate = (id: string) =>
+    canReadBooking(estimates.get(id)?.bookingId);
+  const issuedAllocations = new Map(
+    data?.finance
+      ?.filter((event) => event.doc && event.payment && event.splits)
+      .map((event) => [event.doc, event.splits!]),
+  );
+  const canReadDocument = (doc: DocumentRecord) => {
+    if (!projects) return true;
+    if (doc.financial && doc.kind === 'Payment Receipt') {
+      const allocations = issuedAllocations.get(doc.id);
+      return (
+        !!allocations?.length &&
+        allocations.every((part) => canReadBooking(part.project)) &&
+        allocations.reduce((sum, part) => sum + part.paise, 0) ===
+          toPaise(doc.total)
+      );
+    }
+    const project =
+      doc.bookingId ||
+      (doc.estimateId && estimates.get(doc.estimateId)?.bookingId);
+    const payment = payments.get(doc.id);
+    return (
+      canReadBooking(project) &&
+      (!payment ||
+        splits(payment).every((part) => canReadBooking(part.project)))
+    );
+  };
+  return { canReadDocument, canReadEstimate };
+}
+
 export async function documentRegister(
   c: StudioCollections,
   session: ClientSession,
   includeTeam: boolean,
   query: string,
   page: number,
+  assignedMember?: string,
+  teamMember?: string,
 ) {
   const data = (await c.workspaceData.findOne({ _id: 'studio' }, { session }))
     ?.data;
@@ -35,11 +94,13 @@ export async function documentRegister(
       ?.filter((event) => event.type === 'void')
       .map((event) => event.doc),
   );
+  const access = await documentScope(c, session, data, assignedMember);
   const order = (id: string | undefined) =>
     id && docs.get(books.get(id)?.orderId ?? '')?.number;
   for (const doc of data?.documents ?? []) {
     const booking = doc.bookingId ? books.get(doc.bookingId) : undefined;
     const quote = doc.estimateId ? estimates.get(doc.estimateId) : undefined;
+    if (!access.canReadDocument(doc)) continue;
     const references = new Set(
       [
         doc.projectReference,
@@ -55,9 +116,9 @@ export async function documentRegister(
       source: 'workspace',
       kind: doc.kind,
       number: doc.number,
-      name: doc.client.name,
+      name: assignedMember ? '' : doc.client.name,
       date: doc.issuedOn ?? doc.date,
-      reference: [...references].join(' · '),
+      reference: assignedMember ? undefined : [...references].join(' · '),
       ...(doc.kind === 'Estimate / Quotation' && {
         revision: Number(/^Version (\d+)\b/.exec(doc.note)?.[1]) || undefined,
       }),
@@ -82,13 +143,14 @@ export async function documentRegister(
       },
     },
   )) {
+    if (!access.canReadEstimate(issue.quoteId)) continue;
     records.push({
       id: issue.quoteId,
       source: 'quotation',
       kind: 'Quotation',
       revision: issue.version,
       number: issue.content.number,
-      name: issue.content.client.name,
+      name: assignedMember ? '' : issue.content.client.name,
       date: documentDay(new Date(issue.content.issuedAt)),
       reference: order(estimates.get(issue.quoteId)?.bookingId) || undefined,
       status: issue.state,
@@ -96,7 +158,7 @@ export async function documentRegister(
   }
   if (includeTeam)
     for await (const entry of c.teamLedger.find(
-      { paper: { $exists: true } },
+      { paper: { $exists: true }, ...(teamMember && { member: teamMember }) },
       {
         session,
         projection: {

@@ -56,7 +56,9 @@ test(
     page.on('request', (request: { url: () => string }) => {
       if (new URL(request.url()).pathname === '/api/workspace/records') {
         const path = new URL(page.url()).pathname;
-        if (/^\/(estimates|enquiries|clients|bookings|documents)(\/|$)/.test(path))
+        if (
+          /^\/(estimates|enquiries|clients|bookings|documents)(\/|$)/.test(path)
+        )
           broadReads.push(path);
       }
     });
@@ -115,28 +117,44 @@ test(
       const old = await print('before');
       assert.doesNotMatch(old, /Crew required/);
       await page.goto(origin + '/estimates/new');
-      const next = () => button('Continue').click();
+      const next = () =>
+        page
+          .locator('.builder-footer')
+          .getByRole('button', {
+            name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+          })
+          .click();
       await label('Client name').fill('Optional crew');
       await next();
-      await button('Edit Event').click();
+      await button('Add Event').click();
       await label('Event name').fill('Reception');
       await label('Date').click();
       await button('Today').click();
-      await button('Done').click();
-      await button('Add Event').click();
+      await page
+        .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+        .click();
+      await button('Add Another Event').click();
       await label('Event name').fill('Event to remove');
       await label('Date').click();
       await button('Today').click();
       await addRole('Drone Operator');
-      await button('Done').click();
-      await page.locator('article').filter({ hasText: 'Event to remove' })
-        .getByRole('button', { name: 'Remove', exact: true }).click();
+      await page
+        .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+        .click();
+      await page
+        .getByLabel('More actions for Event to remove', { exact: true })
+        .click();
+      await page
+        .locator('.estimate-row-menu[open]')
+        .getByRole('button', { name: 'Remove', exact: true })
+        .click();
+      await button('Remove event').click();
       assert.equal(await page.locator('article.estimate-event').count(), 1);
       await next();
       await next();
-      await page.getByLabel(/Combined package price/).fill('1000');
+      await page.getByLabel(/Package price/).fill('1000');
       await next();
-      await button('Save Estimate').click();
+      await button('Create Estimate').click();
       await page.getByRole('link', { name: 'Create Revision' }).waitFor();
       assert.equal(
         (await current()).data.quotes.at(-1)?.versions[0].events[0]
@@ -178,7 +196,11 @@ test(
       assert.equal(updatedShoot?.end, '');
       await page.goto(details + '/edit');
       await next();
-      await button('Edit Event').first().click();
+      await page
+        .locator('article.estimate-event')
+        .getByRole('button', { name: /^Edit / })
+        .first()
+        .click();
       const first = page.locator('.event-crew').first();
       await first.waitFor();
       assert.match(await first.innerText(), /No matching crew/);
@@ -197,17 +219,20 @@ test(
       assert.equal(await candid.inputValue(), '2');
       await addRole('Cinematographer');
       assert.doesNotMatch(await first.innerText(), /No matching crew/);
-      const add = first.getByRole('button', { name: /Add Custom/ });
-      await add.click();
+      await addRole('Custom crew role');
       await label('Event 1 custom role 1 name').fill('Lighting Assistant');
-      await add.click();
+      await addRole('Custom crew role');
       await label('Event 1 custom role 2 name').fill('lighting   assistant');
       assert.match(await first.innerText(), /already exists/);
       await label('Event 1 custom role 2 name').fill('Sound Recordist');
       await label('Event 1 custom role 2 quantity').fill('99');
       await label('Event 1 custom role 1 quantity').fill('99');
       await candid.fill('99');
-      await page.locator('#crew-limit').waitFor();
+      await button('Save Changes').click();
+      await page
+        .getByText('Too many crew positions.', { exact: true })
+        .first()
+        .waitFor();
       await candid.fill('2');
       await label('Event 1 custom role 2 quantity').fill('1');
       await label('Event 1 custom role 1 quantity').fill('1');
@@ -235,7 +260,9 @@ test(
       await button('Increase Event 1 Candid Photographer').click();
       await page.setViewportSize(desktop);
       const save = async (change: string) => {
-        await button('Done').click();
+        await page
+          .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+          .click();
         await next();
         await next();
         await page.getByLabel(/What changed/).fill(change);
@@ -243,10 +270,15 @@ test(
         await button('Save Revision').click();
         await page.waitForURL(details);
       };
-      await button('Done').click();
-      await button('Edit Event').nth(1).click();
-      for (const name of Object.values(crewRoles))
-        await addRole(name);
+      await page
+        .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+        .click();
+      await page
+        .locator('article.estimate-event')
+        .getByRole('button', { name: /^Edit / })
+        .nth(1)
+        .click();
+      for (const name of Object.values(crewRoles)) await addRole(name);
       await save('Crew requirements for both events');
       await page.evaluate(() => window.scrollTo(0, 0));
       await capture('version-history');
@@ -265,7 +297,11 @@ test(
       );
       await page.goto(details + '/edit');
       await next();
-      await button('Edit Event').first().click();
+      await page
+        .locator('article.estimate-event')
+        .getByRole('button', { name: /^Edit / })
+        .first()
+        .click();
       await candid.fill('4');
       await save('Two more photographers');
       await page
@@ -285,8 +321,10 @@ test(
         .getByRole('button', { name: 'Record Client Acceptance' })
         .click();
       await button('Confirm Booking').click();
-      await page.getByRole('dialog', { name: 'Confirm Booking' })
-        .getByRole('button', { name: 'Confirm Booking' }).click();
+      await page
+        .getByRole('dialog', { name: 'Confirm Booking' })
+        .getByRole('button', { name: 'Confirm Booking' })
+        .click();
       await page.waitForURL('**/bookings/*');
       const booking = page.url();
       await page.getByText(/11 required · 0 assigned · 11 vacant/).waitFor();
@@ -426,7 +464,10 @@ test(
       await field(topic).fill(samples[i]);
     await field('Instagram').fill('https://example.test/studio');
     for (const [index, percentage] of [10, 50, 40].entries())
-      assert.equal(await field(`Default milestone ${index + 1} (%)`).inputValue(), String(percentage));
+      assert.equal(
+        await field(`Default milestone ${index + 1} (%)`).inputValue(),
+        String(percentage),
+      );
     await click('Save standard pages');
     await click('Edit Additional services rate card');
     await click('Add Service');
@@ -522,14 +563,31 @@ test(
     const pricing = page.locator('#estimate-pricing');
     if (!before) {
       await page.locator('#client-name').fill('Local draft review');
-      await button('Continue').click();
-      await button('Edit Event').click();
+      await page
+        .locator('.builder-footer')
+        .getByRole('button', {
+          name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+        })
+        .click();
+      await button('Add Event').click();
       await page.getByLabel('Event name', { exact: true }).fill('Ceremony');
       await page.getByLabel('Date', { exact: true }).click();
       await button('Today').click();
-      await button('Done').click();
-      await button('Continue').click();
-      await button('Continue').click();
+      await page
+        .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+        .click();
+      await page
+        .locator('.builder-footer')
+        .getByRole('button', {
+          name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+        })
+        .click();
+      await page
+        .locator('.builder-footer')
+        .getByRole('button', {
+          name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+        })
+        .click();
     }
     const warning = before
       ? pricing.getByText(/Before issuing, complete Settings/)
@@ -552,11 +610,20 @@ test(
     if (before) return;
     const id = await send(draft);
     await send({ type: 'quote.issue', id, version: 1 }, 'owner', 422);
-    await pricing.getByLabel('Notes & Studio Terms', { exact: true }).fill('Preserve this note');
-    await pricing.getByLabel(/Combined package price/).fill('35000');
-    await button('Continue').click();
-    await button('Preview Draft').click();
-    await page.getByRole('dialog', { name: 'Draft Estimate Preview' }).waitFor();
+    await pricing
+      .getByLabel('Notes & Studio Terms (optional)', { exact: true })
+      .fill('Preserve this note');
+    await pricing.getByLabel(/Package price/).fill('35000');
+    await page
+      .locator('.builder-footer')
+      .getByRole('button', {
+        name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+      })
+      .click();
+    await button('Preview Estimate').click();
+    await page
+      .getByRole('dialog', { name: 'Draft Estimate Preview' })
+      .waitFor();
     await page.keyboard.press('Escape');
     await button('Back').click();
     await pricing
@@ -625,7 +692,12 @@ test(
       .getByLabel('Instagram', { exact: true })
       .fill('https://example.test/studio');
     for (const [index, percentage] of [10, 50, 40].entries())
-      assert.equal(await page.getByLabel(`Default milestone ${index + 1} (%)`, { exact: true }).inputValue(), String(percentage));
+      assert.equal(
+        await page
+          .getByLabel(`Default milestone ${index + 1} (%)`, { exact: true })
+          .inputValue(),
+        String(percentage),
+      );
     await button('Save standard pages').click();
     await page
       .getByText('11 of 12 sections completed', { exact: true })
@@ -649,12 +721,18 @@ test(
 
     assert.equal(
       await pricing
-        .getByLabel('Notes & Studio Terms', { exact: true })
+        .getByLabel('Notes & Studio Terms (optional)', { exact: true })
         .inputValue(),
       'Preserve this note',
     );
-    await button('Client Details').click();
-    assert.equal(await page.locator('#client-name').inputValue(), 'Local draft review');
+    await page
+      .getByRole('navigation', { name: 'Estimate steps' })
+      .getByRole('button', { name: /^Client Details/ })
+      .click();
+    assert.equal(
+      await page.locator('#client-name').inputValue(),
+      'Local draft review',
+    );
   },
 );
 
@@ -1033,37 +1111,68 @@ test(
     }
     await login('/estimates/new');
     await field('Client name').fill('Estimate audit fixture');
-    await button('Continue').click();
-    await button('Edit Event').click();
+    await page
+      .locator('.builder-footer')
+      .getByRole('button', {
+        name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+      })
+      .click();
+    await button('Add Event').click();
     await field('Event name').fill('Ceremony');
     await field('Date').click();
     await button('Today').click();
     await field('Add crew role').click();
-    await page.getByRole('option', { name: 'Candid Photographer', exact: true }).click();
-    await button('Done').click();
-    await button('Duplicate').click();
+    await page
+      .getByRole('option', { name: 'Candid Photographer', exact: true })
+      .click();
+    await page
+      .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+      .click();
+    await page.getByLabel('More actions for Ceremony', { exact: true }).click();
+    await page
+      .locator('.estimate-row-menu[open]')
+      .getByRole('button', { name: 'Duplicate', exact: true })
+      .click();
     await field('Event name').last().fill('Reception');
     await field('Date').last().click();
     await button('Today').click();
-    await button('Done').click();
-    assert.equal(await page.getByText('Venue pending · 1 crew positions', { exact: true }).count(), 2);
-    await button('Continue').click();
     await page
-      .getByRole('checkbox', { name: 'Highlight Film', exact: true })
-      .check();
-    await field('Highlight Film duration').fill('4–6 min');
-    assert.equal(await field('Highlight Film resolution').count(), 0);
+      .getByRole('button', { name: /^(Save Event|Save Changes)$/ })
+      .click();
+    assert.equal(
+      await page
+        .getByText('Venue to be confirmed · 1 crew positions', { exact: true })
+        .count(),
+      2,
+    );
     await page
-      .getByRole('checkbox', { name: 'Full Function Videos', exact: true })
-      .check();
-    await field('Full Video resolution').selectOption('Full HD');
-    await field('Full Video function coverage').fill('Ceremony only');
+      .locator('.builder-footer')
+      .getByRole('button', {
+        name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+      })
+      .click();
+    const openDeliverable = async (name: string) => {
+      await button('Add Deliverable').click();
+      await button(name).click();
+    };
+    await openDeliverable('Highlight Film');
+    await field('Duration (optional)').fill('4–6 min');
+    assert.equal(await field('Resolution (optional)').inputValue(), '');
+    await button('Save Deliverable').click();
+    await openDeliverable('Full Video');
+    await field('Resolution (optional)').selectOption('Full HD');
+    await field('Function coverage (optional)').fill('Ceremony only');
+    await button('Save Deliverable').click();
+    await openDeliverable('Edited Photos');
+    await field('Photo count (optional)').fill('350–450');
+    await button('Save Deliverable').click();
     await page
-      .getByRole('checkbox', { name: 'Edited Photographs', exact: true })
-      .check();
-    await field('Photo count').fill('350–450');
-    await button('Continue').click();
-    await page.getByLabel(/Combined package price/).fill('45000');
+      .locator('.builder-footer')
+      .getByRole('button', {
+        name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+      })
+      .click();
+    await page.getByLabel(/Package price/).fill('45000');
     await field('Discount (₹)').fill('1500');
     await page
       .getByRole('link', { name: /Configure Estimate Defaults/ })
@@ -1078,8 +1187,13 @@ test(
     await page.getByRole('link', { name: 'Return to estimate' }).click();
     await page.waitForURL('**/estimates/new#estimate-pricing');
     await button('Customize schedule').click();
-    await page.getByText(/Inherited from the approved Studio schedule/).waitFor();
-    assert.equal(await field('Milestone 1 name').inputValue(), 'Reserve the date');
+    await page
+      .getByText(/Inherited from the approved Studio schedule/)
+      .waitFor();
+    assert.equal(
+      await field('Milestone 1 name').inputValue(),
+      'Reserve the date',
+    );
     assert.equal(await field('Percentage (%)').first().inputValue(), '33.33');
     await button('Remove milestone 3').click();
     await field('Milestone 1 name').fill('Reservation deposit');
@@ -1087,14 +1201,18 @@ test(
     await field('Milestone 2 name').fill('On image handover');
     await page.getByLabel('Amount type').last().selectOption('remaining');
     await page.getByLabel('Payment trigger').last().selectOption('delivery');
-    await button('Deliverables').click();
-    assert.equal(await field('Highlight Film duration').inputValue(), '4–6 min');
-    assert.equal(await field('Full Video resolution').inputValue(), 'Full HD');
-    await button('Pricing & Payment Terms').click();
-    assert.equal(
-      await page.getByLabel(/Combined package price/).inputValue(),
-      '45000',
-    );
+    const steps = page.getByRole('navigation', { name: 'Estimate steps' });
+    await steps.getByRole('button', { name: /^Deliverables/ }).click();
+    await button('Edit Highlight Film').click();
+    assert.equal(await field('Duration (optional)').inputValue(), '4–6 min');
+    await button('Save Changes').click();
+    await button('Edit Full Video').click();
+    assert.equal(await field('Resolution (optional)').inputValue(), 'Full HD');
+    await button('Save Changes').click();
+    await steps
+      .getByRole('button', { name: /^Pricing & Payment Terms/ })
+      .click();
+    assert.equal(await page.getByLabel(/Package price/).inputValue(), '45000');
     assert.equal(
       await page
         .getByText('Quotation setup incomplete', { exact: true })
@@ -1112,12 +1230,16 @@ test(
     await standard.getByText('Booking terms', { exact: true }).waitFor();
     assert.doesNotMatch(await standard.innerText(), /\*\*Booking terms\*\*/);
     await standard.getByRole('button', { name: 'Close', exact: true }).click();
-    await button('Continue').click();
-    await button('Save Estimate')
-      .evaluate((element: HTMLElement) => {
-        element.click();
-        element.click();
-      });
+    await page
+      .locator('.builder-footer')
+      .getByRole('button', {
+        name: /^(Add Events & Coverage|Choose Deliverables|Set Pricing & Terms|Review Estimate)$/,
+      })
+      .click();
+    await button('Create Estimate').evaluate((element: HTMLElement) => {
+      element.click();
+      element.click();
+    });
     await button('Issue Estimate').waitFor();
     const saved = (await current()).data.quotes[0];
     assert.equal((await current()).data.quotes.length, 1);
@@ -1185,35 +1307,71 @@ test(
     );
     await page.goto(origin + '/estimates/' + saved.id);
     await button('Record Client Acceptance').click();
-    const confirmation = page.getByRole('dialog', { name: 'Record Client Acceptance' });
-    assert.match(await confirmation.innerText(), /Reservation deposit\s+On booking confirmation\s+25%\s+₹10,875/);
-    assert.match(await confirmation.innerText(), /On image handover\s+On final delivery\s+—\s+₹32,625/);
+    const confirmation = page.getByRole('dialog', {
+      name: 'Record Client Acceptance',
+    });
+    assert.match(
+      await confirmation.innerText(),
+      /Reservation deposit\s+On booking confirmation\s+25%\s+₹10,875/,
+    );
+    assert.match(
+      await confirmation.innerText(),
+      /On image handover\s+On final delivery\s+—\s+₹32,625/,
+    );
     assert.equal(await confirmation.getByRole('textbox').count(), 0);
-    for (const [device, width] of [['desktop', 1440], ['mobile', 390]] as const) {
+    for (const [device, width] of [
+      ['desktop', 1440],
+      ['mobile', 390],
+    ] as const) {
       await page.setViewportSize({ width, height: 900 });
-      assert.ok(await confirmation.evaluate((el) => el.scrollWidth <= el.clientWidth));
-      if (dir) await page.screenshot({ path: join(dir, `acceptance-${device}.png`) });
+      assert.ok(
+        await confirmation.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+      if (dir)
+        await page.screenshot({ path: join(dir, `acceptance-${device}.png`) });
     }
-    await send({
-      type: 'quote.accept', id: saved.id, version: 1, clientAccepted: true, milestoneLabels: ['Override'],
-    }, 'owner', 422);
-    const recordAcceptance = confirmation.getByRole('button', { name: 'Record Client Acceptance' });
+    await send(
+      {
+        type: 'quote.accept',
+        id: saved.id,
+        version: 1,
+        clientAccepted: true,
+        milestoneLabels: ['Override'],
+      },
+      'owner',
+      422,
+    );
+    const recordAcceptance = confirmation.getByRole('button', {
+      name: 'Record Client Acceptance',
+    });
     assert.ok(await recordAcceptance.isDisabled());
-    await page.getByRole('checkbox', { name: /I confirmed that the client/ }).check();
+    await page
+      .getByRole('checkbox', { name: /I confirmed that the client/ })
+      .check();
     await recordAcceptance.click();
     await confirmation.waitFor({ state: 'hidden' });
     assert.equal((await current()).data.bookings.length, 0);
     await button('Confirm Booking').click();
     const bookingDialog = page.getByRole('dialog', { name: 'Confirm Booking' });
-    const confirmBooking = bookingDialog.getByRole('button', { name: 'Confirm Booking' });
+    const confirmBooking = bookingDialog.getByRole('button', {
+      name: 'Confirm Booking',
+    });
     assert.ok(await confirmBooking.isDisabled());
-    await bookingDialog.getByLabel('Owner exception for advance shortfall').fill('Client will pay after confirmation');
+    await bookingDialog
+      .getByLabel('Owner exception for advance shortfall')
+      .fill('Client will pay after confirmation');
     await confirmBooking.click();
     await page.waitForURL('**/bookings/*');
     const final = await current();
     assert.equal(final.data.bookings.length, 1);
     assert.equal(final.data.bookings[0].total, 43500);
-    assert.deepEqual(final.data.bookings[0].milestones, final.data.documents.find((doc) => doc.estimateId === saved.id && doc.kind === 'Estimate / Quotation')?.paymentSchedule);
+    assert.deepEqual(
+      final.data.bookings[0].milestones,
+      final.data.documents.find(
+        (doc) =>
+          doc.estimateId === saved.id && doc.kind === 'Estimate / Quotation',
+      )?.paymentSchedule,
+    );
     assert.equal(final.data.payments.length, 0);
   },
 );

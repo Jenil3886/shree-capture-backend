@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { Router, type RequestHandler } from 'express';
+import { Router, type RequestHandler, type Response } from 'express';
 import multer from 'multer';
-import { MongoServerError } from 'mongodb';
+import { MongoServerError, type ClientSession } from 'mongodb';
 import sharp from 'sharp';
 import {
   cropPositions,
@@ -9,8 +9,13 @@ import {
   type CropPosition,
 } from './photoContract.js';
 import { initialPhotos } from './seedData.js';
-import { publicPhoto, type StudioCollections } from './database.js';
+import {
+  publicPhoto,
+  type PhotoDocument,
+  type StudioCollections,
+} from './database.js';
 import { errorDetails, serviceLog } from './serviceLog.js';
+import { WorkspaceError } from './workspaceCommands.js';
 import type { PhotoStorage } from './services/cloudinary.js';
 
 const catalogue = new Map(initialPhotos.map((photo) => [photo.id, photo]));
@@ -49,9 +54,14 @@ async function validatedImage(buffer: Buffer) {
 
 export function photoRoutes(
   photos: StudioCollections['photos'],
-  requireOwner: RequestHandler,
+  requireEditor: RequestHandler,
   storage?: PhotoStorage,
   observe?: (ok: boolean) => void,
+  commit?: (
+    res: Response,
+    placement: string,
+    save: (session?: ClientSession) => Promise<PhotoDocument | null>,
+  ) => Promise<PhotoDocument | null>,
 ) {
   const router = Router();
 
@@ -171,25 +181,34 @@ export function photoRoutes(
     let saved;
     try {
       const replacement = { ...asset, publicId, alt: alt.trim(), crop };
-      if (previous) {
-        // Only the request that owns this revision can replace an existing record.
-        saved = await photos.findOneAndUpdate(
-          { _id: placement.id, revision },
-          { $set: replacement, $inc: { revision: 1 } },
-          { returnDocument: 'after' },
-        );
-      } else {
-        // Reading the catalogue never writes defaults. The first replacement
-        // claims the stable placement ID, guarded by MongoDB's unique _id.
+      const persist = async (session?: ClientSession) => {
+        if (previous) {
+          // Only the request that owns this revision can replace an existing record.
+          return photos.findOneAndUpdate(
+            { _id: placement.id, revision },
+            { $set: replacement, $inc: { revision: 1 } },
+            { returnDocument: 'after', session },
+          );
+        }
+        // The first replacement claims the stable placement ID.
         const first = {
           _id: placement.id,
           ...replacement,
           revision: revision + 1,
         };
-        await photos.insertOne(first);
-        saved = first;
-      }
+        await photos.insertOne(first, { session });
+        return first;
+      };
+      saved = commit
+        ? await commit(res, placement.id, persist)
+        : await persist();
     } catch (error) {
+      if (error instanceof WorkspaceError) {
+        await removeIfUnused(publicId, res.locals.requestId);
+        res.status(error.status).json({ message: error.message });
+        return;
+      }
+
       if (
         !previous &&
         error instanceof MongoServerError &&
@@ -235,7 +254,7 @@ export function photoRoutes(
       void removeIfUnused(previous.publicId, res.locals.requestId);
   };
 
-  router.put('/:id', requireOwner, reserveUpload, (req, res, next) => {
+  router.put('/:id', requireEditor, reserveUpload, (req, res, next) => {
     multipart(req, res, (error: unknown) => {
       if (error) {
         uploading = false;

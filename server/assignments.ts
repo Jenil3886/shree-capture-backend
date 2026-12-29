@@ -9,6 +9,8 @@ import type { StudioData, Shoot, Booking } from './workspaceModel.js';
 import { allShoots, eventBounds } from './workspaceModel.js';
 import { WorkspaceError } from './workspaceCommands.js';
 import { hasPermission } from './permissions.js';
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
 
 const statuses = [
   'Vacant',
@@ -376,7 +378,8 @@ async function mutate(
   }
   const a = await c.workAssignments.findOne({ _id: input.id }, { session });
   if (!a) throw new WorkspaceError(404, 'Assignment not found.');
-  if (a.editing) return fail('Use Editing & Delivery for editing work.');
+  if (a.scope.kind === 'editing')
+    return fail('Use Editing & Delivery for editing work.');
   if (a.revision !== input.revision)
     throw new WorkspaceError(
       409,
@@ -602,10 +605,95 @@ const filters = z.strictObject({
     .optional(),
   q: z.string().max(100).optional(),
 });
+function ownShootAssignments(memberId: string): Filter<Assignment> {
+  return {
+    memberId,
+    'scope.kind': { $in: ['shoot', 'booking'] },
+    status: { $in: ['Confirmed', 'In progress', 'Submitted', 'Completed'] },
+  };
+}
+const customAssignmentFields = {
+  _id: 1,
+  revision: 1,
+  scope: 1,
+  project: 1,
+  role: 1,
+  responsibilities: 1,
+  leadMinutes: 1,
+  memberId: 1,
+  memberName: 1,
+  status: 1,
+  intervals: 1,
+};
+
+function allowDelegatedAssignment(
+  actor: Parameters<typeof customGrant>[0],
+  operation: Operation,
+) {
+  const grant = customGrant(actor, 'assignments');
+  if (grant?.scope === 'own')
+    return (
+      grant.edit &&
+      operation.type === 'advance' &&
+      ['In progress', 'Submitted'].includes(operation.status) &&
+      !operation.compatible &&
+      !operation.reason
+    );
+  if (grant?.scope !== 'all' || !grant.details) return false;
+  switch (operation.type) {
+    case 'create':
+      return grant.plan && (!operation.memberId || grant.allocate);
+    case 'edit':
+      return grant.plan;
+    case 'assign':
+    case 'replace':
+      return (
+        grant.allocate &&
+        (operation.type === 'assign' ||
+          (!operation.accepted?.length && !operation.compatible) ||
+          grant.approve)
+      );
+    case 'cancel':
+      return grant.cancel;
+    case 'advance':
+      return (
+        grant.approve &&
+        (operation.status === 'Confirmed' ||
+          operation.status === 'Completed' ||
+          (operation.status === 'In progress' && !!operation.reason))
+      );
+  }
+}
+
 export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
+    const actor = res.locals.workspaceActor;
+    if (actor.role === 'custom') {
+      const grant = customGrant(actor, 'assignments');
+      const path = req.path.replace(/\/$/, '') || '/';
+      const listing =
+        req.method === 'GET' &&
+        (path === '/' || /^\/[0-9a-f-]{36}$/i.test(path));
+      const command = req.method === 'POST' && path === '/';
+      const planner = grant?.scope === 'all' && grant.details;
+      const selector =
+        req.method === 'GET' &&
+        (/^\/project\/[0-9a-f-]{36}$/i.test(path) ||
+          (['/schedule', '/availability'].includes(path) &&
+            (grant?.plan || grant?.allocate || grant?.approve)));
+      if (
+        !actor.memberId ||
+        !(
+          (grant?.scope === 'own' && (listing || (command && grant.edit))) ||
+          (planner && (listing || selector || command))
+        )
+      )
+        throw new WorkspaceError(403, 'Assignment permission required.');
+      next();
+      return;
+    }
     if (
       !hasPermission(
         res.locals.workspaceActor.role,
@@ -620,12 +708,37 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
     if (!parsed.success)
       return fail('Check assignment details, role, timing and reason.');
     const { requestId, operation } = parsed.data;
-    const actor = String(res.locals.workspaceActor.email);
+    const identity = res.locals.workspaceActor;
+    const actor = String(identity.email);
+    const custom = identity.role === 'custom';
+    if (custom && !allowDelegatedAssignment(identity, operation))
+      throw new WorkspaceError(403, 'Assignment permission required.');
     const digest = createHash('sha256')
       .update(JSON.stringify(operation))
       .digest('hex');
     const result = await client.withSession((session) =>
       session.withTransaction(async () => {
+        let owned: Assignment | null = null;
+        if (custom) {
+          const affirmed = await verifyCustomWrite(
+            c,
+            session,
+            res.locals as Parameters<typeof verifyCustomWrite>[2],
+          );
+          if (!allowDelegatedAssignment(affirmed, operation))
+            throw new WorkspaceError(403, 'Assignment permission changed.');
+          if (
+            customGrant(affirmed, 'assignments')?.scope === 'own' &&
+            operation.type === 'advance'
+          ) {
+            owned = await c.workAssignments.findOne(
+              { _id: operation.id, ...ownShootAssignments(affirmed.memberId) },
+              { session },
+            );
+            if (!owned)
+              throw new WorkspaceError(403, 'Assignment unavailable.');
+          }
+        }
         // Serialize reservations with roster edits and legacy schedule changes, including concurrent inserts.
         const workspace = await c.workspaceData.findOneAndUpdate(
           { _id: 'studio' },
@@ -638,6 +751,44 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
           if (replay.actor !== actor || replay.digest !== digest)
             throw new WorkspaceError(409, 'Request already used.');
           return replay.result;
+        }
+        if (owned && operation.type === 'advance') {
+          const previous =
+            operation.status === 'In progress' ? 'Confirmed' : 'In progress';
+          if (owned.status !== previous)
+            throw new WorkspaceError(
+              409,
+              'Assignment changed. Refresh before continuing.',
+            );
+          const current = schedule(
+            workspace.data,
+            owned.scope,
+            owned.leadMinutes,
+          );
+          const events = new Set(
+            current.intervals.map(({ eventId }) => eventId),
+          );
+          if (owned.intervals.some(({ eventId }) => !events.has(eventId)))
+            throw new WorkspaceError(
+              409,
+              'The assigned events changed. Refresh before continuing.',
+            );
+        }
+        if (
+          custom &&
+          !owned &&
+          operation.type === 'advance' &&
+          operation.status === 'In progress'
+        ) {
+          const target = await c.workAssignments.findOne(
+            { _id: operation.id, status: 'Submitted' },
+            { session },
+          );
+          if (!target)
+            throw new WorkspaceError(
+              403,
+              'Only submitted work can be returned for changes.',
+            );
         }
         const result = {
           id: await mutate(c, session, workspace.data, actor, operation),
@@ -730,7 +881,9 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
     if (Object.keys(range).length || view === 'Overdue') {
       const shoot: Filter<Assignment> = {
         'scope.kind': { $ne: 'editing' },
-        ...(Object.keys(range).length && { intervals: { $elemMatch: range } }),
+        ...(Object.keys(range).length && {
+          intervals: { $elemMatch: range },
+        }),
         ...(filter.$nor && { $nor: filter.$nor }),
       };
       delete filter.$nor;
@@ -747,15 +900,29 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
       };
       filter.$and = [{ $or: [shoot, editing] }];
     }
+    const actor = res.locals.workspaceActor;
+    const delegated = customGrant(actor, 'assignments');
+    const own =
+      delegated?.scope === 'own'
+        ? ownShootAssignments(actor.memberId)
+        : delegated?.scope === 'all'
+          ? { 'scope.kind': { $in: ['shoot', 'booking'] } }
+          : undefined;
+    const selection = own ? { $and: [own, filter] } : filter;
     const [items, total, roles] = await Promise.all([
       c.workAssignments
-        .find(filter, { projection: { history: 0, notes: 0 } })
+        .find(selection, {
+          projection:
+            delegated?.scope === 'own'
+              ? customAssignmentFields
+              : { history: 0, notes: 0 },
+        })
         .sort({ 'intervals.report': 1, _id: 1 })
         .skip((page - 1) * size)
         .limit(size)
         .toArray(),
-      c.workAssignments.countDocuments(filter),
-      c.workAssignments.distinct('role'),
+      c.workAssignments.countDocuments(selection),
+      c.workAssignments.distinct('role', own ?? {}),
     ]);
     res.json({ items, total, roles });
   });
@@ -783,6 +950,15 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
       ? await c.workAssignments.findOne({ _id: source })
       : null;
     const scope = { projectId, eventId, kind };
+    if (
+      res.locals.workspaceActor.role === 'custom' &&
+      source &&
+      (!original ||
+        original.scope.kind !== kind ||
+        original.scope.projectId !== projectId ||
+        original.scope.eventId !== eventId)
+    )
+      throw new WorkspaceError(404, 'Assignment source not found.');
     const plan: Assignment = {
       ...schedule(
         data,
@@ -804,20 +980,23 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
       responsibilities: '',
     };
     const m = data.settings.team.find((m) => m.id === memberId);
-    const deadlines = data.bookings
-      .filter((b) => b.status !== 'Cancelled')
-      .flatMap((b) =>
-        b.deliverables
-          .filter(
-            (d) =>
-              d.stage !== 'Delivered' &&
-              d.owner === m?.name &&
-              plan.intervals.some((i) =>
-                unavailable([{ from: d.due, to: d.due }], i),
-              ),
-          )
-          .map((d) => d.name),
-      );
+    const deadlines =
+      res.locals.workspaceActor.role === 'custom'
+        ? []
+        : data.bookings
+            .filter((b) => b.status !== 'Cancelled')
+            .flatMap((b) =>
+              b.deliverables
+                .filter(
+                  (d) =>
+                    d.stage !== 'Delivered' &&
+                    d.owner === m?.name &&
+                    plan.intervals.some((i) =>
+                      unavailable([{ from: d.due, to: d.due }], i),
+                    ),
+                )
+                .map((d) => d.name),
+            );
     try {
       await checkReservation(c, undefined, data, plan);
     } catch (error) {
@@ -832,7 +1011,12 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
   router.get('/project/:id', async (req, res) => {
     const items = await c.workAssignments
       .find(
-        { 'scope.projectId': req.params.id },
+        {
+          'scope.projectId': req.params.id,
+          ...(res.locals.workspaceActor.role === 'custom' && {
+            'scope.kind': { $in: ['booking', 'shoot'] },
+          }),
+        },
         { projection: { history: 0, notes: 0 } },
       )
       .sort({ 'intervals.report': 1 })
@@ -878,9 +1062,20 @@ export function assignmentRoutes(c: StudioCollections, client: MongoClient) {
     res.json({ items, members });
   });
   router.get('/:id', async (req, res) => {
-    const item = await c.workAssignments.findOne({ _id: req.params.id });
+    const actor = res.locals.workspaceActor;
+    const delegated = customGrant(actor, 'assignments');
+    const own =
+      delegated?.scope === 'own'
+        ? ownShootAssignments(actor.memberId)
+        : delegated?.scope === 'all'
+          ? { 'scope.kind': { $in: ['shoot', 'booking'] } }
+          : undefined;
+    const item = await c.workAssignments.findOne(
+      { _id: req.params.id, ...own },
+      delegated?.scope === 'own' ? { projection: customAssignmentFields } : {},
+    );
     if (!item) throw new WorkspaceError(404, 'Assignment not found.');
-    res.json(item);
+    res.json(delegated?.scope === 'own' ? { ...item, history: [] } : item);
   });
   return router;
 }

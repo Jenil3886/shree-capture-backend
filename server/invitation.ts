@@ -1,4 +1,5 @@
 import { canInvite } from './permissions.js';
+import { activeRoleFilter } from './iamRoles.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { MongoClient } from 'mongodb';
 import type { StudioCollections, WorkspaceInvitation } from './database.js';
@@ -66,6 +67,7 @@ export async function issueInvitation(
     actor: string;
     name?: string;
     memberId?: string;
+    accessRoleId?: string;
     resend?: string;
     bootstrap?: boolean;
     revision?: number;
@@ -85,7 +87,7 @@ export async function issueInvitation(
         await c.workspaceAccessLocks.updateOne(
           { _id: 'owner-bootstrap' },
           { $inc: { revision: 1 } },
-          { session },
+          { session, upsert: true },
         );
         const now = new Date();
         const prior = await c.workspaceInvitations.findOne(
@@ -125,6 +127,19 @@ export async function issueInvitation(
           );
           if (!admin || !canInvite(admin.role, role, admin.inviteAdmins))
             throw new WorkspaceError(403, 'You cannot invite this role.');
+          if (
+            role === 'custom' &&
+            (!input.memberId ||
+              !input.accessRoleId ||
+              !(await c.accessRoles.findOne(
+                { _id: input.accessRoleId, ...activeRoleFilter },
+                { session },
+              )))
+          )
+            throw new WorkspaceError(
+              409,
+              'Choose an active custom role and a linked professional profile.',
+            );
           if (resend) {
             const previous = await c.workspaceInvitations.findOne(
               {
@@ -162,7 +177,7 @@ export async function issueInvitation(
             'An account already exists for this email.',
           );
         let memberId = input.memberId;
-        if (role === 'editor') {
+        if (role === 'editor' || memberId) {
           const matches = await c.teamMembers
             .find(
               { email },
@@ -217,6 +232,7 @@ export async function issueInvitation(
           purpose: 'invite',
           delivery: 'sending',
           ...(memberId && { memberId }),
+          ...(role === 'custom' && { accessRoleId: input.accessRoleId }),
           ...(bootstrap && {
             bootstrap: true,
             attempts: (prior?.attempts ?? 0) + 1,
@@ -253,6 +269,7 @@ export async function issueInvitation(
     manager: 'Admin',
     editor: 'Team Member',
     'portfolio-editor': 'Portfolio Editor',
+    custom: 'a team member with a custom access role',
   }[role];
   let sent: boolean;
   try {
@@ -285,5 +302,12 @@ export async function issueInvitation(
       503,
       'Delivery failed. Use Resend Invitation to retry.',
     );
-  return { id, email, role, status: 'pending', expiresAt: pending.expiresAt };
+  return {
+    id,
+    email,
+    role,
+    status: 'pending',
+    delivery: 'sent',
+    expiresAt: pending.expiresAt,
+  };
 }

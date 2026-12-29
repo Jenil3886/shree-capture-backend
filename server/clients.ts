@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { ClientSession, MongoClient } from 'mongodb';
 import { z } from 'zod';
 import { hasPermission } from './permissions.js';
+import { customGrant } from './iamRecords.js';
 import {
   blankWorkspace,
   WorkspaceError,
@@ -101,11 +102,222 @@ export function summarizeClients(
 
 export function clientRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
-  router.use((_req, res, next) => {
-    const role = res.locals.workspaceActor.role;
+  router.use(async (req, res, next) => {
+    const actor = res.locals.workspaceActor;
+    const { role } = actor;
+    if (role === 'custom') {
+      const scope = customGrant(actor, 'clients')?.scope;
+      const picker = req.path.replace(/\/$/, '') === '/options';
+      const enquiries = customGrant(actor, 'enquiries');
+      const estimates = customGrant(actor, 'estimates');
+      const authoring =
+        scope === 'all' &&
+        estimates?.scope === 'all' &&
+        estimates.details &&
+        (estimates.create || estimates.revise);
+      if (picker && req.method === 'POST' && authoring) {
+        next();
+        return;
+      }
+      const calendar = customGrant(actor, 'calendar');
+      const pickingShootClient =
+        scope === 'all' && calendar?.scope === 'all' && calendar.create;
+      const delivery = customGrant(actor, 'delivery');
+      const pickingEditingClient =
+        scope === 'all' &&
+        delivery?.scope === 'all' &&
+        delivery.details &&
+        delivery.create;
+      const paymentGrant = customGrant(actor, 'payments');
+      const paymentsPicker =
+        picker &&
+        req.query.purpose === 'payments' &&
+        paymentGrant?.details &&
+        paymentGrant.scope !== 'none';
+      const detail =
+        req.path === '/' || picker
+          ? undefined
+          : req.path.slice(1).replace(/\/$/, '');
+      if (
+        req.method !== 'GET' ||
+        (!paymentsPicker && scope !== 'assigned' && scope !== 'all') ||
+        (picker &&
+          !authoring &&
+          !pickingShootClient &&
+          !pickingEditingClient &&
+          !paymentsPicker &&
+          !(
+            scope === 'all' &&
+            enquiries?.scope === 'all' &&
+            enquiries.details &&
+            enquiries.create
+          )) ||
+        (detail !== undefined && !identifier.safeParse(detail).success)
+      )
+        throw new WorkspaceError(403, 'Client directory access required.');
+      const params =
+        detail === undefined
+          ? (picker
+              ? directory.extend({
+                  selected: identifier.optional(),
+                  purpose: z.literal('payments').optional(),
+                })
+              : directory
+            ).safeParse(req.query)
+          : undefined;
+      if (
+        (params && !params.success) ||
+        (detail && Object.keys(req.query).length)
+      )
+        throw new WorkspaceError(400, 'Check the directory filters.');
+      const load = async (session?: ClientSession) => {
+        if (session && c.pilotReaders)
+          await c.pilotReaders.requireCaughtUp(session);
+        const row = await c.workspaceData.findOne(
+          { _id: 'studio' },
+          {
+            session,
+            projection: {
+              revision: 1,
+              'data.clients.id': 1,
+              'data.clients.name': 1,
+              ...(scope === 'all' &&
+                !paymentsPicker && {
+                  'data.clients.phone': 1,
+                  'data.clients.address': 1,
+                }),
+              'data.bookings.id': 1,
+              'data.bookings.clientId': 1,
+              'data.bookings.status': 1,
+              ...(paymentsPicker &&
+                paymentGrant.scope === 'own' && {
+                  'data.payments.actor': 1,
+                  'data.payments.clientId': 1,
+                  'data.payments.bookingId': 1,
+                }),
+            },
+          },
+        );
+        const assignments = (
+          paymentsPicker
+            ? paymentGrant.scope === 'assigned'
+            : scope === 'assigned'
+        )
+          ? await c.workAssignments
+              .find(
+                {
+                  memberId: actor.memberId,
+                  'scope.kind': paymentsPicker
+                    ? { $in: ['booking', 'editing'] }
+                    : 'booking',
+                  status: {
+                    $in: ['Confirmed', 'In progress', 'Submitted', 'Completed'],
+                  },
+                },
+                { session, projection: { scope: 1 } },
+              )
+              .toArray()
+          : [];
+        const projects = new Set(
+          assignments
+            .filter(({ scope }) => scope.kind === 'booking')
+            .map((a) => a.scope.projectId),
+        );
+        const ids = new Set(
+          (row?.data.bookings ?? [])
+            .filter(
+              (b) =>
+                (paymentsPicker || b.status !== 'Cancelled') &&
+                projects.has(b.id),
+            )
+            .map((b) => b.clientId),
+        );
+        if (paymentsPicker && paymentGrant.scope === 'assigned') {
+          const editingIds = assignments
+            .filter(({ scope }) => scope.kind === 'editing')
+            .map(({ scope }) => scope.projectId);
+          const jobs = await c.editingJobs
+            .find(
+              {
+                _id: { $in: editingIds },
+                bookingId: { $exists: false },
+              },
+              { session, projection: { clientId: 1 } },
+            )
+            .toArray();
+          jobs.forEach(({ clientId }) => ids.add(clientId));
+        }
+        if (paymentsPicker && paymentGrant.scope === 'own') {
+          const byBooking = new Map(
+            (row?.data.bookings ?? []).map((b) => [b.id, b.clientId]),
+          );
+          for (const receipt of row?.data.payments ?? []) {
+            const id = receipt.clientId ?? byBooking.get(receipt.bookingId);
+            if (receipt.actor === actor.email && id) ids.add(id);
+          }
+        }
+        const fullDirectory = paymentsPicker
+          ? paymentGrant.scope === 'all'
+          : scope === 'all';
+        const contacts = (row?.data.clients ?? [])
+          .filter((contact) => fullDirectory || ids.has(contact.id))
+          .map(({ id, name, phone, address }) => ({
+            id,
+            name,
+            ...(scope === 'all' && !paymentsPicker && { phone, address }),
+          }));
+        return { contacts, revision: row?.revision ?? 0 };
+      };
+      const { contacts, revision } = await client.withSession((session) =>
+        session.withTransaction(() => load(session), {
+          readConcern: { level: 'snapshot' },
+        }),
+      );
+      res.set('Cache-Control', 'no-store');
+      if (detail !== undefined) {
+        const contact = contacts.find((row) => row.id === detail);
+        if (!contact) throw new WorkspaceError(404, 'Client not found.');
+        res.json({ revision, client: contact });
+        return;
+      }
+      if (!params?.success) return;
+      const { q, after, limit } = params.data;
+      const selected =
+        'selected' in params.data ? params.data.selected : undefined;
+      const search = q.toLowerCase();
+      const results = contacts
+        .filter((row) =>
+          [row.name, row.phone, row.address]
+            .join(' ')
+            .toLowerCase()
+            .includes(search),
+        )
+        .sort(
+          (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
+        );
+      const offset = after
+        ? results.findIndex((row) => row.id === after) + 1
+        : 0;
+      if (after && !offset)
+        throw new WorkspaceError(
+          409,
+          'Directory changed. Return to the first page.',
+        );
+      const items = results.slice(offset, offset + limit);
+      res.json({
+        revision,
+        items,
+        ...(picker &&
+          typeof selected === 'string' && {
+            selected: contacts.find((row) => row.id === selected),
+          }),
+        next: results.length > offset + limit ? items.at(-1)?.id : null,
+      });
+      return;
+    }
     if (
       !hasPermission(role, 'clients.read') ||
-      (_req.path !== '/options' &&
+      (req.path !== '/options' &&
         !['bookings.read', 'finance.read'].every((p) => hasPermission(role, p)))
     )
       throw new WorkspaceError(403, 'Client access required.');

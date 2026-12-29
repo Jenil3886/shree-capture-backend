@@ -10,12 +10,13 @@ import type { SavedPhoto } from './photoContract.js';
 
 import { isValidEmail, normalizeEmail } from './password.js';
 
-type PhotoDocument = Omit<SavedPhoto, 'id'> & { _id: string };
+export type PhotoDocument = Omit<SavedPhoto, 'id'> & { _id: string };
 
 export interface WorkspaceAccount {
   _id: string;
   emailNormalized: string;
-  role: 'owner' | 'manager' | 'editor' | 'portfolio-editor';
+  role: import('./permissions.js').WorkspaceRole;
+  accessRoleId?: string;
   memberId?: string;
   // Empty string explicitly suppresses an inherited team portrait.
   profilePhoto?: string;
@@ -84,6 +85,7 @@ export interface WorkspaceInvitation {
   email: string;
   name: string;
   role: WorkspaceAccount['role'];
+  accessRoleId?: string;
   memberId?: string;
   invitedBy: string;
   legacyBinding?: boolean;
@@ -140,6 +142,8 @@ export function studioCollections(db: Db) {
       updatedBy: string;
     }>('backupPolicy'),
     users: db.collection<WorkspaceAccount>('users'),
+    accessRoles:
+      db.collection<import('./iamRoles.js').AccessRole>('studioAccessRoles'),
     workspaceSessions: db.collection<WorkspaceSession>('workspaceSessions'),
     workspaceAccessLinks: db.collection<WorkspaceAccessLink>(
       'workspaceAccessLinks',
@@ -209,6 +213,10 @@ export async function ensureStudioIndexes(collections: StudioCollections) {
     ),
     collections.workspaceInvitations.createIndex({ email: 1, status: 1 }),
     collections.users.createIndex({ emailNormalized: 1 }, { unique: true }),
+    collections.users.createIndex(
+      { accessRoleId: 1 },
+      { partialFilterExpression: { role: 'custom' } },
+    ),
     collections.users.createIndex(
       { memberId: 1 },
       { unique: true, sparse: true },

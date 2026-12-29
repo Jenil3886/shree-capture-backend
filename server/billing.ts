@@ -5,7 +5,7 @@ import {
 import { createHash, randomUUID as uid } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import type { MongoClient } from 'mongodb';
+import type { ClientSession, MongoClient } from 'mongodb';
 import type { StudioCollections } from './database.js';
 import type { EditingJob } from './editing.js';
 import {
@@ -30,6 +30,8 @@ import {
 } from './financeViews.js';
 import { blankWorkspace, WorkspaceError } from './workspaceCommands.js';
 import { hasPermission } from './permissions.js';
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
 
 const day = () =>
   new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -791,10 +793,173 @@ export function post(
   return { id: event.doc };
 }
 
+function permitsBillingWrite(
+  actor: Parameters<typeof customGrant>[0],
+  operation: z.infer<typeof op>,
+) {
+  const grant = customGrant(actor, 'payments');
+  if (grant?.scope !== 'all' || !grant.details) return false;
+  switch (operation.type) {
+    case 'collect':
+      return grant.create === true;
+    case 'allocate':
+      return grant.allocate === true;
+    case 'agreement':
+    case 'adjust':
+    case 'draft':
+      return grant.edit === true;
+    case 'issue':
+    case 'statement':
+      return grant.issue === true;
+    default:
+      return false;
+  }
+}
+
+async function assignedFinanceProjects(
+  c: StudioCollections,
+  session: ClientSession | undefined,
+  memberId: string,
+) {
+  const assignments = await c.workAssignments
+    .find(
+      {
+        memberId,
+        'scope.kind': { $in: ['booking', 'editing'] },
+        status: { $in: ['Confirmed', 'In progress', 'Submitted', 'Completed'] },
+      },
+      { session, projection: { scope: 1 } },
+    )
+    .toArray();
+  return {
+    bookings: new Set(
+      assignments
+        .filter((a) => a.scope.kind === 'booking')
+        .map((a) => a.scope.projectId),
+    ),
+    jobs: new Set(
+      assignments
+        .filter((a) => a.scope.kind === 'editing')
+        .map((a) => a.scope.projectId),
+    ),
+  };
+}
+
+async function paymentsScope(
+  c: StudioCollections,
+  session: ClientSession,
+  actor: { email: string; memberId: string } & Parameters<
+    typeof customGrant
+  >[0],
+  data: StudioData,
+  jobs: EditingJob[],
+) {
+  const scope = customGrant(actor, 'payments')?.scope;
+  if (scope === 'all') return { data, jobs };
+  const own = scope === 'own';
+  const { bookings, jobs: jobIds } = own
+    ? { bookings: new Set<string>(), jobs: new Set<string>() }
+    : await assignedFinanceProjects(c, session, actor.memberId);
+  for (const job of jobs) {
+    if (jobIds.has(job._id) && job.bookingId) {
+      // A linked editing task never authorizes the photography ledger.
+      jobIds.delete(job._id);
+    }
+  }
+  const includes = (id?: string) =>
+    !!id && (bookings.has(id) || jobIds.has(id));
+  const bookingClients = new Map(data.bookings.map((b) => [b.id, b.clientId]));
+  const payments = data.payments.flatMap((row) => {
+    const allocations = own
+      ? []
+      : splits(row).filter((part) => includes(part.project));
+    if (own ? row.actor !== actor.email : !allocations.length) return [];
+    const amount = own
+      ? row.amount
+      : sum(allocations.map((part) => part.paise)) / 100;
+    return [
+      {
+        id: row.id,
+        date: row.date,
+        mode: row.mode,
+        kind: row.kind,
+        amount,
+        note: '',
+        receiptId: '',
+        bookingId: '',
+        milestoneId: '',
+        clientId: row.clientId ?? bookingClients.get(row.bookingId),
+        splits: allocations.map(({ project, paise, milestone }) => ({
+          project,
+          paise,
+          milestone,
+        })),
+        reverses: row.reverses,
+      },
+    ];
+  });
+  const visiblePayments = new Set(payments.map((row) => row.id));
+  for (const row of payments)
+    if (row.reverses && !visiblePayments.has(row.reverses)) delete row.reverses;
+  const scopedBookings = data.bookings.filter((booking) =>
+    bookings.has(booking.id),
+  );
+  const scopedJobs = jobs.filter((job) => jobIds.has(job._id));
+  const clientIds = new Set([
+    ...scopedBookings.map((booking) => booking.clientId),
+    ...scopedJobs.map((job) => job.clientId),
+    ...payments.map((payment) => payment.clientId),
+  ]);
+  const documents = data.documents.filter((doc) =>
+    includes(doc.bookingId || doc.jobId),
+  );
+  return {
+    data: {
+      ...data,
+      clients: data.clients.filter((client) => clientIds.has(client.id)),
+      bookings: scopedBookings,
+      documents,
+      finance: (data.finance || []).filter((entry) => includes(entry.project)),
+      payments,
+    },
+    jobs: scopedJobs,
+  };
+}
+
 export function billingRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
+    const actor = res.locals.workspaceActor;
+    if (actor.role === 'custom') {
+      const payments = customGrant(actor, 'payments');
+      const module = ['expenses', 'expense-options'].some(
+        (view) => req.query.view === view,
+      )
+        ? 'expenses'
+        : req.query.view === 'legacy'
+          ? 'profit-loss'
+          : undefined;
+      const allowed =
+        req.method === 'GET'
+          ? module
+            ? module === 'expenses' && req.query.view === 'expenses'
+              ? ['all', 'assigned'].includes(
+                  customGrant(actor, module)?.scope ?? '',
+                )
+              : customGrant(actor, module)?.scope === 'all'
+            : payments?.details &&
+              payments.scope !== 'none' &&
+              ['history', 'options', 'allocation', 'job'].some(
+                (view) => req.query.view === view,
+              )
+          : req.method === 'POST' &&
+            payments?.details &&
+            payments.scope === 'all';
+      if (!allowed) reject('Finance access required.', 403);
+      next();
+      return;
+    }
     if (
       !hasPermission(
         res.locals.workspaceActor.role,
@@ -807,7 +972,62 @@ export function billingRoutes(c: StudioCollections, client: MongoClient) {
   router.get('/', async (_req, res) => {
     const view =
       _req.query.view === undefined ? undefined : financialQuery(_req.query);
-    if (view?.view === 'options') {
+    const actor = res.locals.workspaceActor;
+    if (
+      actor.role === 'custom' &&
+      view?.export &&
+      (view.view !== 'expenses' || !customGrant(actor, 'expenses')?.export)
+    )
+      reject('This role cannot export these records.', 403);
+
+    if (
+      actor.role === 'custom' &&
+      view &&
+      !['expenses', 'expense-options', 'legacy'].includes(view.view)
+    ) {
+      const result = await client.withSession((session) =>
+        session.withTransaction(
+          async () => {
+            const workspace = await c.workspaceData.findOne(
+              { _id: 'studio' },
+              { session },
+            );
+            const jobs = await c.editingJobs
+              .find(
+                {},
+                {
+                  session,
+                  projection: { 'outputs.files': 0, 'outputs.batches': 0 },
+                },
+              )
+              .toArray();
+            const scoped = await paymentsScope(
+              c,
+              session,
+              actor,
+              workspace?.data ?? blankWorkspace(),
+              jobs,
+            );
+            const revision = workspace?.revision ?? 0;
+            if (view.view === 'options')
+              return {
+                revision,
+                ...projectOptions(scoped.data, scoped.jobs, view),
+              };
+            const ledger = report(scoped.data, scoped.jobs);
+            if (customGrant(actor, 'payments')?.scope !== 'all')
+              ledger.payments.forEach((payment) => {
+                payment.available = 0;
+              });
+            return { revision, ...financialView(scoped.data, ledger, view) };
+          },
+          { readConcern: { level: 'snapshot' } },
+        ),
+      );
+      res.json(result);
+      return;
+    }
+    if (view?.view === 'options' || view?.view === 'expense-options') {
       const [row, jobs] = await Promise.all([
         c.workspaceData.findOne(
           { _id: 'studio' },
@@ -839,52 +1059,93 @@ export function billingRoutes(c: StudioCollections, client: MongoClient) {
     }
     if (view?.view === 'expenses' || view?.view === 'legacy') {
       const legacy = view.view === 'legacy';
-      const row = await c.workspaceData.findOne(
-        { _id: 'studio' },
-        {
-          projection: {
-            revision: 1,
-            'data.clients.id': 1,
-            'data.clients.name': 1,
-            'data.expenses': 1,
-            'data.bookings.id': 1,
-            'data.bookings.clientId': 1,
-            ...(legacy
-              ? {
-                  'data.bookings.date': 1,
-                  'data.bookings.status': 1,
-                  'data.bookings.total': 1,
-                  'data.bookings.events.date': 1,
-                  'data.payments': 1,
-                }
-              : {
-                  'data.documents.id': 1,
-                  'data.documents.number': 1,
-                  'data.documents.projectReference': 1,
-                }),
+      const readExpenses = async (session?: ClientSession) => {
+        const row = await c.workspaceData.findOne(
+          { _id: 'studio' },
+          {
+            session,
+            projection: {
+              revision: 1,
+              'data.clients.id': 1,
+              'data.clients.name': 1,
+              'data.expenses': 1,
+              'data.bookings.id': 1,
+              'data.bookings.clientId': 1,
+              ...(legacy
+                ? {
+                    'data.bookings.date': 1,
+                    'data.bookings.status': 1,
+                    'data.bookings.total': 1,
+                    'data.bookings.events.date': 1,
+                    'data.payments': 1,
+                  }
+                : {
+                    'data.documents.id': 1,
+                    'data.documents.number': 1,
+                    'data.documents.projectReference': 1,
+                  }),
+            },
           },
-        },
-      );
-      const d = row?.data ?? blankWorkspace(),
-        revision = row?.revision ?? 0;
-      if (legacy) return res.json({ revision, ...legacyPage(d, view) });
-      const result = expensePage(d, view);
-      const ids = result.data.expenses.flatMap((e) =>
-        e.jobId ? [e.jobId] : [],
-      );
-      const jobs = ids.length
-        ? await c.editingJobs
-            .find({ _id: { $in: ids } }, { projection: { name: 1, ref: 1 } })
-            .toArray()
-        : [];
-      return res.json({
-        revision,
-        total: result.total,
-        data: {
-          ...result.data,
-          jobs: jobs.map((j) => ({ id: j._id, name: j.ref + ' · ' + j.name })),
-        },
-      });
+        );
+        const d = row?.data ?? blankWorkspace(),
+          revision = row?.revision ?? 0;
+        if (legacy) return { revision, ...legacyPage(d, view) };
+        if (customGrant(actor, 'expenses')?.scope === 'assigned') {
+          const projects = await assignedFinanceProjects(
+            c,
+            session,
+            actor.memberId,
+          );
+          const jobs = await c.editingJobs
+            .find(
+              {
+                _id: { $in: [...projects.jobs] },
+                bookingId: { $exists: false },
+              },
+              { session, projection: { _id: 1 } },
+            )
+            .toArray();
+          const editable = new Set(jobs.map((job) => job._id));
+          d.expenses = d.expenses.filter(
+            (expense) =>
+              projects.bookings.has(expense.bookingId) ||
+              (expense.jobId && editable.has(expense.jobId)),
+          );
+        }
+        const result = expensePage(d, view);
+        const ids = result.data.expenses.flatMap((e) =>
+          e.jobId ? [e.jobId] : [],
+        );
+        const jobs = ids.length
+          ? await c.editingJobs
+              .find(
+                { _id: { $in: ids } },
+                { session, projection: { name: 1, ref: 1 } },
+              )
+              .toArray()
+          : [];
+        return {
+          revision,
+          total: result.total,
+          data: {
+            ...result.data,
+            jobs: jobs.map((j) => ({
+              id: j._id,
+              name: j.ref + ' · ' + j.name,
+            })),
+          },
+        };
+      };
+      const response =
+        actor.role === 'custom'
+          ? await client.withSession((session) =>
+              session.withTransaction(() => readExpenses(session), {
+                readConcern: { level: 'snapshot' },
+              }),
+            )
+          : await readExpenses();
+      res.json(response);
+      return;
     }
     const booking =
       _req.query.booking === undefined
@@ -1008,12 +1269,24 @@ export function billingRoutes(c: StudioCollections, client: MongoClient) {
     if (!parsed.success)
       return reject('Check client, amounts, required fields and dates.');
     const body = parsed.data,
-      { role, email } = res.locals.workspaceActor;
+      identity = res.locals.workspaceActor,
+      { role, email } = identity;
+    if (role === 'custom' && !permitsBillingWrite(identity, body.operation))
+      reject('This financial action requires additional access.', 403);
     const digest = createHash('sha256')
       .update('billing' + body.client + JSON.stringify(body.operation))
       .digest('hex');
     const result = await client.withSession((session) =>
       session.withTransaction(async () => {
+        if (role === 'custom') {
+          const current = await verifyCustomWrite(
+            c,
+            session,
+            res.locals as Parameters<typeof verifyCustomWrite>[2],
+          );
+          if (!permitsBillingWrite(current, body.operation))
+            reject('Your financial access changed.', 403);
+        }
         const w = must(
           await c.workspaceData.findOne({ _id: 'studio' }, { session }),
         );

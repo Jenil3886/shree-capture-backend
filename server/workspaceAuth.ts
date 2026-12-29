@@ -10,6 +10,9 @@ import {
 } from 'express';
 import type { ClientSession, MongoClient } from 'mongodb';
 import { workspaceRecords } from './workspaceRecords.js';
+import { resolveCustomRole } from './iamRoles.js';
+import { customGrant, scopedRecordRoutes } from './iamRecords.js';
+import { isDelegatedWorkspaceRoute } from './iamRoutes.js';
 import {
   hasPermission,
   normalizeRole,
@@ -185,7 +188,7 @@ export function workspaceAuth(
   async function activeRole(
     account: Pick<
       WorkspaceAccount,
-      'teamAccess' | 'role' | 'memberId' | 'status'
+      'teamAccess' | 'role' | 'memberId' | 'status' | 'accessRoleId'
     >,
     session?: ClientSession,
   ) {
@@ -193,6 +196,8 @@ export function workspaceAuth(
       return undefined;
     const role = normalizeRole(account.role);
     if (!role) return undefined;
+    if (role === 'custom')
+      return resolveCustomRole(collections, account, session);
     if (role === 'owner' || role === 'manager' || role === 'portfolio-editor')
       return { role };
     // A pending roster assignment must never match an operational record.
@@ -213,10 +218,20 @@ export function workspaceAuth(
       : undefined;
   }
 
+  // The public editor recognizes portfolio-editor as a presentation role.
+  // The signed-in account and every route still use its resolved IAM grants.
+  function sessionViewRole(
+    role: keyof typeof rolePermissions,
+    portfolio: boolean,
+  ) {
+    return portfolio && role === 'custom' ? 'portfolio-editor' : role;
+  }
+
   async function prepareSession(
     req: Request,
     account: WorkspaceAccount,
     session?: ClientSession,
+    portfolio = false,
   ) {
     const replaced = await revokePresentedSessions(req, session);
     const token = randomBytes(32).toString('base64url');
@@ -233,6 +248,7 @@ export function workspaceAuth(
       { session },
     );
     const actor = await activeRole(account, session);
+    const role = sessionViewRole(actor?.role ?? account.role, portfolio);
     return (res: Response, status = 200) => {
       res.once('finish', () => notifySessionChange(replaced));
       clearOldCookies(req, res);
@@ -242,8 +258,11 @@ export function workspaceAuth(
         .json({
           authenticated: true,
           ...identity(account),
-          role: actor?.role ?? account.role,
-          permissions: actor ? rolePermissions[actor.role] : [],
+          role,
+          permissions: actor ? rolePermissions[role] : [],
+          ...(!portfolio &&
+            actor?.role === 'custom' &&
+            'access' in actor && { access: actor.access.grants }),
           expiresAt,
         });
     };
@@ -274,6 +293,7 @@ export function workspaceAuth(
           signal,
           projection: {
             role: 1,
+            accessRoleId: 1,
             memberId: 1,
             teamAccess: 1,
             status: 1,
@@ -307,11 +327,16 @@ export function workspaceAuth(
     };
     res.locals.currentSessionId = session._id;
     res.locals.accountRevision = session.accountRevision;
+    const portfolio = res.locals.portfolioOnly === true;
+    const role = sessionViewRole(actor.role, portfolio);
     res.locals.ownerSession = {
       authenticated: true,
       ...identity(account),
-      role: actor.role,
-      permissions: rolePermissions[actor.role],
+      role,
+      permissions: rolePermissions[role],
+      ...(!portfolio &&
+        actor.role === 'custom' &&
+        'access' in actor && { access: actor.access.grants }),
       expiresAt: session.expiresAt,
     };
     if (readProfile) {
@@ -354,7 +379,10 @@ export function workspaceAuth(
   const requireWorkspace: RequestHandler = (req, res, next) =>
     requireSession(req, res, (error?: unknown) => {
       if (error) return next(error);
-      if (!hasPermission(res.locals.workspaceActor.role, 'studio.read')) {
+      if (
+        res.locals.workspaceActor.role !== 'custom' &&
+        !hasPermission(res.locals.workspaceActor.role, 'studio.read')
+      ) {
         res.status(403).json({
           message:
             'This account has portfolio access only. Open the public portfolio editor.',
@@ -364,10 +392,39 @@ export function workspaceAuth(
       next();
     });
 
+  const portfolioAccess = (
+    actor: Parameters<typeof customGrant>[0] & {
+      role: Parameters<typeof hasPermission>[0];
+    },
+  ) => {
+    const grant = customGrant(actor, 'media');
+    return (
+      hasPermission(actor.role, 'portfolio.write') ||
+      (grant?.scope === 'all' && grant.edit === true && grant.manage === true)
+    );
+  };
+
+  const requireMediaEditor: RequestHandler = (req, res, next) =>
+    requireSession(req, res, (error?: unknown) => {
+      if (error) return next(error);
+      const actor = res.locals.workspaceActor;
+      const grant = customGrant(actor, 'media');
+      if (
+        !hasPermission(actor.role, 'portfolio.write') &&
+        (grant?.scope !== 'all' || !grant.edit)
+      ) {
+        res
+          .status(403)
+          .json({ message: 'Website photo editing access required.' });
+        return;
+      }
+      next();
+    });
+
   const requireOwner: RequestHandler = (req, res, next) =>
     requireSession(req, res, (error?: unknown) => {
       if (error) return next(error);
-      if (!hasPermission(res.locals.workspaceActor.role, 'portfolio.write')) {
+      if (!portfolioAccess(res.locals.workspaceActor)) {
         res.status(403).json({
           message:
             'Your account does not have permission to edit portfolio photos.',
@@ -474,7 +531,7 @@ export function workspaceAuth(
         !actor ||
         !owner ||
         owner.status === 'suspended' ||
-        (ownerOnly && !hasPermission(actor.role, 'portfolio.write'))
+        (ownerOnly && !portfolioAccess(actor))
       ) {
         await audit('auth.login', email || undefined, 'failure');
         res.status(401).json(invalidCredentials);
@@ -483,7 +540,7 @@ export function workspaceAuth(
 
       const respond = await client.withSession((transaction) =>
         transaction.withTransaction(() =>
-          prepareSession(req, owner, transaction),
+          prepareSession(req, owner, transaction, ownerOnly),
         ),
       );
       await accounts.updateOne(
@@ -731,8 +788,28 @@ export function workspaceAuth(
   });
 
   router.use(requireWorkspace);
+  router.use(
+    '/my-access',
+    (_req, res, next) => {
+      if (res.locals.workspaceActor.role !== 'custom') {
+        res.sendStatus(403);
+        return;
+      }
+      next();
+    },
+    scopedRecordRoutes(collections),
+  );
   router.use((req, res, next) => {
     const actor = res.locals.workspaceActor;
+    if (
+      actor.role === 'custom' &&
+      !isDelegatedWorkspaceRoute(req.method, req.path)
+    ) {
+      res
+        .status(403)
+        .json({ message: 'This route is unavailable to your access role.' });
+      return;
+    }
     if (
       actor.role === 'editor' &&
       !/^\/(?:editing(?:\/|$)|records$|my-shoots$|team\/sessions\/revoke-all$)/i.test(
@@ -772,6 +849,7 @@ export function workspaceAuth(
     router,
     portfolio,
     requireOwner,
+    requireMediaEditor,
     requireSession,
     requireWorkspace,
     closeSessionStreams,

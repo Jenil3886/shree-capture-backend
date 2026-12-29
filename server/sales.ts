@@ -1,8 +1,15 @@
+import { customGrant } from './iamRecords.js';
+import {
+  requireAssignedSalesRecord,
+  salesListInput,
+  scopedEnquiryInput,
+} from './iamSales.js';
 import { structuredEnabled } from './structuredEstimateRoutes.js';
 import { activeStates } from './quotationService.js';
 import { outstanding, splits, quoteTotal, toPaise } from './workspaceModel.js';
 import { Router } from 'express';
 import { z } from 'zod';
+import type { MongoClient } from 'mongodb';
 import type { StudioCollections } from './database.js';
 import { hasPermission } from './permissions.js';
 import type { StudioData } from './workspaceModel.js';
@@ -49,19 +56,16 @@ function matching(path: string, key: string, value?: string) {
       }
     : { $literal: [] };
 }
-export function salesRoutes(c: StudioCollections) {
+export function salesRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
   router.use((_req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();
   });
   router.get('/enquiries', async (req, res) => {
-    requireRead(
-      res.locals.workspaceActor.role,
-      'clients',
-      'enquiries',
-      'estimates',
-    );
+    const actor = res.locals.workspaceActor;
+    const custom = actor.role === 'custom';
+    if (!custom) requireRead(actor.role, 'clients', 'enquiries', 'estimates');
     const { q, filter, lead, page, status, followup } = parse(
       list.extend({
         lead: id.optional(),
@@ -73,109 +77,117 @@ export function salesRoutes(c: StudioCollections) {
       req.query,
     );
     const native = c.pilotReaders;
-    const nativePage = native && !q && !status ? page : undefined;
-    const w = native
-      ? await native.transaction(async (session) => {
-          await native.requireCaughtUp(session);
-          const inputs = await native.enquiryInputs(
-            { lead, source: filter, followup, page: nativePage },
-            session,
-          );
-          const accounts = await c.workspaceData.findOne(
-            { _id: 'studio' },
-            {
+    const nativePage = !custom && native && !q && !status ? page : undefined;
+    const w = custom
+      ? await scopedEnquiryInput(c, actor, client)
+      : native
+        ? await native.transaction(async (session) => {
+            await native.requireCaughtUp(session);
+            const inputs = await native.enquiryInputs(
+              { lead, source: filter, followup, page: nativePage },
               session,
-              projection: {
-                revision: 1,
-                'data.quotes.id': 1,
-                'data.quotes.bookingId': 1,
-              },
-            },
-          );
-          const linked = new Set(inputs.leads.map((l) => l.estimateId));
-          return {
-            ...inputs,
-            revision: await native.authoritativeRevision(
-              session,
-              accounts?.revision ?? 0,
-            ),
-            quotes: accounts?.data.quotes.filter((q) => linked.has(q.id)) ?? [],
-          };
-        })
-      : await c.workspaceData
-          .aggregate<{
-            revision: number;
-            clients: StudioData['clients'];
-            quotes: StudioData['quotes'];
-            leads: StudioData['leads'];
-          }>([
-            { $match: { _id: 'studio' } },
-            {
-              $project: {
-                revision: 1,
-                leads:
-                  lead || filter
-                    ? {
-                        $filter: {
-                          input: '$data.leads',
-                          as: 'l',
-                          cond: lead
-                            ? { $eq: ['$$l.id', lead] }
-                            : { $eq: ['$$l.source', { $literal: filter }] },
-                        },
-                      }
-                    : '$data.leads',
-                ...fields('data.clients', 'id name phone'),
-                ...fields('data.quotes', 'id bookingId'),
-              },
-            },
-            {
-              $project: {
-                revision: 1,
-                ...fields(
-                  'leads',
-                  'id clientId source request followup followupNote estimateId',
-                ),
-                clients: {
-                  $filter: {
-                    input: '$data.clients',
-                    as: 'c',
-                    cond: { $in: ['$$c.id', '$leads.clientId'] },
-                  },
-                },
-                quotes: {
-                  $filter: {
-                    input: '$data.quotes',
-                    as: 'q',
-                    cond: { $in: ['$$q.id', '$leads.estimateId'] },
-                  },
+            );
+            const accounts = await c.workspaceData.findOne(
+              { _id: 'studio' },
+              {
+                session,
+                projection: {
+                  revision: 1,
+                  'data.quotes.id': 1,
+                  'data.quotes.bookingId': 1,
                 },
               },
-            },
-          ])
-          .next();
+            );
+            const linked = new Set(inputs.leads.map((l) => l.estimateId));
+            return {
+              ...inputs,
+              revision: await native.authoritativeRevision(
+                session,
+                accounts?.revision ?? 0,
+              ),
+              quotes:
+                accounts?.data.quotes.filter((q) => linked.has(q.id)) ?? [],
+            };
+          })
+        : await c.workspaceData
+            .aggregate<{
+              revision: number;
+              clients: StudioData['clients'];
+              quotes: StudioData['quotes'];
+              leads: StudioData['leads'];
+            }>([
+              { $match: { _id: 'studio' } },
+              {
+                $project: {
+                  revision: 1,
+                  leads:
+                    lead || filter
+                      ? {
+                          $filter: {
+                            input: '$data.leads',
+                            as: 'l',
+                            cond: lead
+                              ? { $eq: ['$$l.id', lead] }
+                              : { $eq: ['$$l.source', { $literal: filter }] },
+                          },
+                        }
+                      : '$data.leads',
+                  ...fields('data.clients', 'id name phone'),
+                  ...fields('data.quotes', 'id bookingId'),
+                },
+              },
+              {
+                $project: {
+                  revision: 1,
+                  ...fields(
+                    'leads',
+                    'id clientId source request followup followupNote estimateId',
+                  ),
+                  clients: {
+                    $filter: {
+                      input: '$data.clients',
+                      as: 'c',
+                      cond: { $in: ['$$c.id', '$leads.clientId'] },
+                    },
+                  },
+                  quotes: {
+                    $filter: {
+                      input: '$data.quotes',
+                      as: 'q',
+                      cond: { $in: ['$$q.id', '$leads.estimateId'] },
+                    },
+                  },
+                },
+              },
+            ])
+            .next();
     const clients = new Map(w?.clients.map((c) => [c.id, c]));
     const linked = new Map(w?.quotes.map((x) => [x.id, x]));
     const today = new Date().toLocaleDateString('en-CA', {
       timeZone: 'Asia/Kolkata',
     });
-    const rows = (w?.leads ?? []).reverse().filter((l) => {
-      const client = clients.get(l.clientId);
+    function stateOf(l: StudioData['leads'][number]) {
       const quote = linked.get(l.estimateId ?? '');
-      const state = quote?.bookingId
+      return quote?.bookingId
         ? 'Converted'
         : quote
           ? 'Quoted'
           : l.followup && l.followup <= today
             ? 'Follow-up Due'
             : 'New';
+    }
+    const rows = (w?.leads ?? []).reverse().filter((l) => {
+      const client = clients.get(l.clientId);
+      if (lead) return l.id === lead;
       return (
-        lead ||
-        ((!status || status === state) &&
-          (!followup || l.followup === followup) &&
-          includes(q, client?.name, client?.phone, l.source, l.request))
+        (!custom || !filter || l.source === filter) &&
+        (!status || status === stateOf(l)) &&
+        (!followup || l.followup === followup) &&
+        includes(q, client?.name, client?.phone, l.source, l.request)
       );
     });
+    if (custom && lead && !rows.length)
+      throw new WorkspaceError(404, 'Enquiry not found.');
     const leads = nativePage ? rows : slice(rows, page),
       ids = new Set(leads.map((l) => l.clientId)),
       quotes = new Set(leads.map((l) => l.estimateId));
@@ -183,25 +195,63 @@ export function salesRoutes(c: StudioCollections) {
       revision: w?.revision ?? 0,
       total: w && 'total' in w ? (w.total ?? rows.length) : rows.length,
       data: {
-        leads,
+        leads: custom
+          ? leads.map((l) => ({
+              id: l.id,
+              clientId: l.clientId,
+              source: l.source,
+              request: l.request,
+              followup: l.followup,
+              followupNote: l.followupNote,
+              viewStatus: stateOf(l),
+            }))
+          : leads,
         clients: w?.clients.filter((c) => ids.has(c.id)) ?? [],
-        quotes: w?.quotes.filter((q) => quotes.has(q.id)) ?? [],
+        quotes: custom ? [] : (w?.quotes.filter((q) => quotes.has(q.id)) ?? []),
       },
     });
   });
   router.get('/estimates', async (req, res) => {
-    requireRead(
-      res.locals.workspaceActor.role,
-      'clients',
-      'estimates',
-      'bookings',
-      'finance',
-      'documents',
-    );
+    const actor = res.locals.workspaceActor;
+    if (actor.role !== 'custom')
+      requireRead(
+        actor.role,
+        'clients',
+        'estimates',
+        'bookings',
+        'finance',
+        'documents',
+      );
     const { q, filter, page } = parse(
       list.extend({ filter: z.enum(['Drafts', 'Accepted']).optional() }),
       req.query,
     );
+    if (actor.role === 'custom') {
+      const scoped = await salesListInput(c, client, actor, 'estimates');
+      const states = await activeStates(
+        c,
+        () => new Date(),
+        scoped.estimates.filter((row) => row.structured).map((row) => row.id),
+      );
+      const rows = scoped.estimates
+        .reverse()
+        .map((row) => ({ ...row, status: states.get(row.id) ?? row.status }))
+        .filter(
+          (row) =>
+            (!filter ||
+              (filter === 'Drafts'
+                ? row.status === 'Draft'
+                : ['Booked', 'Accepted', 'accepted'].includes(row.status))) &&
+            includes(q, row.number, row.name, row.status),
+        );
+
+      res.json({
+        revision: scoped.revision,
+        total: rows.length,
+        data: { estimateRows: slice(rows, page) },
+      });
+      return;
+    }
     const [w] = await c.workspaceData
       .aggregate<{ revision: number; data: StudioData }>([
         { $match: { _id: 'studio' } },
@@ -296,15 +346,21 @@ export function salesRoutes(c: StudioCollections) {
     });
   });
   router.get('/estimate', async (req, res) => {
-    requireRead(
-      res.locals.workspaceActor.role,
-      'clients',
-      'enquiries',
-      'estimates',
-      'documents',
-      'finance',
-      'bookings',
-    );
+    const actor = res.locals.workspaceActor;
+    const custom = actor.role === 'custom';
+    const grant = customGrant(actor, 'estimates');
+    if (!custom)
+      requireRead(
+        actor.role,
+        'clients',
+        'enquiries',
+        'estimates',
+        'documents',
+        'finance',
+        'bookings',
+      );
+    else if (!grant?.details)
+      throw new WorkspaceError(403, 'Estimate details access required.');
     const input = parse(
       z.strictObject({
         id: id.optional(),
@@ -317,77 +373,144 @@ export function salesRoutes(c: StudioCollections) {
       }),
       req.query,
     );
-    const [row] = await c.workspaceData
-      .aggregate<StudioData & { revision: number }>([
-        { $match: { _id: 'studio' } },
-        {
-          $project: {
-            revision: 1,
-            quotes: matching('quotes', 'id', input.id),
-            leads: input.id
-              ? matching('leads', 'estimateId', input.id)
-              : matching('leads', 'id', input.lead),
-            documents: matching('documents', 'estimateId', input.id),
-            ...fields('data.clients', 'id name phone couple address'),
-            settings: input.structured
-              ? { $literal: {} }
-              : {
-                  name: '$data.settings.name',
-                  email: '$data.settings.email',
-                  contacts: '$data.settings.contacts',
-                  address: '$data.settings.address',
-                  terms: '$data.settings.terms',
-                  quotationValidityDays: '$data.settings.quotationValidityDays',
-                  packages: matching('settings.packages', 'id', input.package),
-                },
-          },
-        },
-        {
-          $project: {
-            revision: 1,
-            clients: {
-              $filter: {
-                input: '$data.clients',
-                as: 'c',
-                cond: {
-                  $in: [
-                    '$$c.id',
-                    {
-                      $concatArrays: [
-                        '$quotes.clientId',
-                        '$leads.clientId',
-                        [input.client ?? ''],
-                      ],
+    const contacts = customGrant(actor, 'clients');
+    const enquiries = customGrant(actor, 'enquiries');
+    if (custom) {
+      if (
+        (input.structured &&
+          !(
+            grant?.scope === 'all' &&
+            grant.structured &&
+            contacts?.scope === 'all'
+          )) ||
+        (!input.id && !(grant?.scope === 'all' && grant.create)) ||
+        (input.edit && !(grant?.scope === 'all' && grant.revise)) ||
+        ((input.client || input.edit || !input.id) &&
+          contacts?.scope !== 'all') ||
+        (input.lead &&
+          !(
+            enquiries?.scope === 'all' &&
+            enquiries.details &&
+            enquiries.link
+          )) ||
+        (input.id && (input.client || input.lead)) ||
+        (input.package &&
+          (grant?.scope !== 'all' || (!grant.create && !grant.revise)))
+      )
+        throw new WorkspaceError(403, 'Additional estimate access required.');
+    }
+    const read = (session?: import('mongodb').ClientSession) =>
+      c.workspaceData
+        .aggregate<StudioData & { revision: number }>(
+          [
+            { $match: { _id: 'studio' } },
+            {
+              $project: {
+                revision: 1,
+                quotes: matching('quotes', 'id', input.id),
+                leads: input.id
+                  ? matching('leads', 'estimateId', input.id)
+                  : matching('leads', 'id', input.lead),
+                documents: matching('documents', 'estimateId', input.id),
+                ...fields('data.clients', 'id name phone couple address'),
+                settings: input.structured
+                  ? { $literal: {} }
+                  : {
+                      name: '$data.settings.name',
+                      email: '$data.settings.email',
+                      contacts: '$data.settings.contacts',
+                      address: '$data.settings.address',
+                      terms: '$data.settings.terms',
+                      quotationValidityDays:
+                        '$data.settings.quotationValidityDays',
+                      packages: matching(
+                        'settings.packages',
+                        'id',
+                        input.package,
+                      ),
                     },
-                  ],
-                },
               },
             },
-            ...fields(
-              'leads',
-              'id clientId estimateId request city shoot.category shoot.city shoot.date',
-            ),
-            ...fields(
-              'quotes',
-              'id number format clientId accepted bookingId structuredVersion',
-            ),
-            ...fields(
-              'quotes.versions',
-              'number events deliverables deliverableSelections price extras chargeableExtras discount paymentTerms terms change date',
-            ),
-            ...fields(
-              'documents',
-              'id number kind estimateId note total client.id client.name client.phone client.couple client.address events paymentSchedule',
-            ),
-            ...fields(
-              'settings',
-              'name email contacts address terms quotationValidityDays packages.id packages.name packages.price packages.deliverableSelections',
-            ),
-          },
-        },
-      ])
-      .toArray();
+            {
+              $project: {
+                revision: 1,
+                clients: {
+                  $filter: {
+                    input: '$data.clients',
+                    as: 'c',
+                    cond: {
+                      $in: [
+                        '$$c.id',
+                        {
+                          $concatArrays: [
+                            '$quotes.clientId',
+                            '$leads.clientId',
+                            [input.client ?? ''],
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                },
+                ...fields(
+                  'leads',
+                  'id clientId estimateId request city shoot.category shoot.city shoot.date',
+                ),
+                ...fields(
+                  'quotes',
+                  'id number format clientId accepted bookingId structuredVersion',
+                ),
+                ...fields(
+                  'quotes.versions',
+                  'number events deliverables deliverableSelections price extras chargeableExtras discount paymentTerms terms change date',
+                ),
+                ...fields(
+                  'documents',
+                  'id number kind estimateId note total client.id client.name client.phone client.couple client.address events paymentSchedule',
+                ),
+                ...fields(
+                  'settings',
+                  'name email contacts address terms quotationValidityDays packages.id packages.name packages.price packages.deliverableSelections',
+                ),
+              },
+            },
+          ],
+          { session },
+        )
+        .next();
+    const row = custom
+      ? await client.withSession((session) =>
+          session.withTransaction(
+            async () => {
+              if (grant?.scope === 'assigned')
+                await requireAssignedSalesRecord(c, actor, session, {
+                  estimateId: input.id,
+                });
+              return read(session);
+            },
+            { readConcern: { level: 'snapshot' } },
+          ),
+        )
+      : await read();
     const quote = row?.quotes.at(0);
+    if (
+      custom &&
+      quote?.format === 'structured' &&
+      !(grant?.structured && grant.scope === 'all' && contacts?.scope === 'all')
+    )
+      throw new WorkspaceError(403, 'Structured estimate access required.');
+    if (
+      custom &&
+      input.lead &&
+      !row?.leads.some((item) => item.id === input.lead)
+    )
+      throw new WorkspaceError(404, 'Enquiry not found.');
+    if (
+      custom &&
+      input.client &&
+      !row?.clients.some((item) => item.id === input.client)
+    )
+      throw new WorkspaceError(404, 'Client not found.');
     if (input.id && !quote)
       throw new WorkspaceError(404, 'Estimate not found.');
     const structured = input.structured || quote?.format === 'structured';
@@ -431,24 +554,53 @@ export function salesRoutes(c: StudioCollections) {
       data: {
         structuredEnabled:
           input.id || input.structured ? undefined : structuredEnabled(),
-        clients: structured && quote ? [] : (row?.clients ?? []),
+        clients:
+          structured && quote
+            ? []
+            : (row?.clients ?? []).map((contact) =>
+                custom && contacts?.scope !== 'all'
+                  ? {
+                      id: contact.id,
+                      name: 'Client',
+                      phone: '',
+                      couple: '',
+                      address: '',
+                    }
+                  : contact,
+              ),
         leads:
-          row?.leads.map((l) =>
-            input.id ? { id: l.id, estimateId: l.estimateId } : l,
-          ) ?? [],
+          custom && !input.lead
+            ? []
+            : (row?.leads.map((l) =>
+                input.id ? { id: l.id, estimateId: l.estimateId } : l,
+              ) ?? []),
         quotes: quote ? [{ ...quote, versions }] : [],
         documents: issued
-          ? [
-              input.edit
-                ? {
-                    id: issued.id,
-                    kind: issued.kind,
-                    estimateId: issued.estimateId,
-                    note: issued.note,
-                    client: issued.client,
-                  }
-                : { ...issued, client: undefined },
-            ]
+          ? custom
+            ? [
+                {
+                  id: issued.id,
+                  kind: issued.kind,
+                  estimateId: issued.estimateId,
+                  note: issued.note,
+                  number: issued.number,
+                  events: issued.events,
+                  paymentSchedule: issued.paymentSchedule,
+                  ...(input.edit &&
+                    contacts?.scope === 'all' && { client: issued.client }),
+                },
+              ]
+            : [
+                input.edit
+                  ? {
+                      id: issued.id,
+                      kind: issued.kind,
+                      estimateId: issued.estimateId,
+                      note: issued.note,
+                      client: issued.client,
+                    }
+                  : { ...issued, client: undefined },
+              ]
           : [],
         settings: {
           ...row?.settings,
@@ -459,14 +611,22 @@ export function salesRoutes(c: StudioCollections) {
     });
   });
   router.get('/bookings', async (req, res) => {
-    requireRead(
-      res.locals.workspaceActor.role,
-      'clients',
-      'bookings',
-      'documents',
-      'finance',
-    );
+    const actor = res.locals.workspaceActor;
+    if (actor.role !== 'custom')
+      requireRead(actor.role, 'clients', 'bookings', 'documents', 'finance');
     const { page, q } = parse(list.pick({ page: true, q: true }), req.query);
+    if (actor.role === 'custom') {
+      const scoped = await salesListInput(c, client, actor, 'bookings');
+      const rows = scoped.bookings.filter((row) =>
+        includes(q, row.id, row.name, row.status),
+      );
+      res.json({
+        revision: scoped.revision,
+        total: rows.length,
+        data: { bookingRows: slice(rows, page) },
+      });
+      return;
+    }
     const w = await c.workspaceData.findOne(
       { _id: 'studio' },
       {
@@ -510,7 +670,114 @@ export function salesRoutes(c: StudioCollections) {
     });
   });
   router.get('/bookings/:id', async (req, res) => {
-    const role = res.locals.workspaceActor.role;
+    const actor = res.locals.workspaceActor;
+    const role = actor.role;
+    const key = parse(id, req.params.id);
+    if (role === 'custom') {
+      const grant = customGrant(actor, 'bookings');
+      if (
+        !grant?.details ||
+        (req.query.tab !== undefined && req.query.tab !== 'overview')
+      )
+        throw new WorkspaceError(403, 'Booking schedule access required.');
+      const response = await client.withSession((session) =>
+        session.withTransaction(
+          async () => {
+            if (grant.scope === 'assigned')
+              await requireAssignedSalesRecord(c, actor, session, {
+                bookingId: key,
+              });
+            const row = await c.workspaceData.findOne(
+              { _id: 'studio', 'data.bookings.id': key },
+              {
+                session,
+                projection: { revision: 1, 'data.bookings.$': 1 },
+              },
+            );
+            const booking = row?.data.bookings[0];
+            if (!row || !booking)
+              throw new WorkspaceError(404, 'Booking not found.');
+            const { id, date, status, acceptedOn } = booking;
+            const structuredOps =
+              grant.scope === 'all' &&
+              (grant.resources || grant.recordEvent || grant.cancel);
+            const assigned =
+              grant.scope === 'assigned'
+                ? await c.workAssignments
+                    .find(
+                      {
+                        memberId: actor.memberId,
+                        'scope.kind': 'booking',
+                        'scope.projectId': id,
+                        status: {
+                          $in: [
+                            'Confirmed',
+                            'In progress',
+                            'Submitted',
+                            'Completed',
+                          ],
+                        },
+                      },
+                      {
+                        session,
+                        projection: {
+                          'scope.eventId': 1,
+                          'intervals.eventId': 1,
+                        },
+                      },
+                    )
+                    .toArray()
+                : undefined;
+            const eventIds =
+              assigned &&
+              new Set(
+                assigned.flatMap((entry) =>
+                  entry.scope.eventId
+                    ? [entry.scope.eventId]
+                    : (entry.intervals ?? []).map((event) => event.eventId),
+                ),
+              );
+            const events = booking.events
+              .filter((event) => !eventIds || eventIds.has(event.id))
+              .map(
+                ({ id, name, date, endDate, start, end, venue, coverage }) => ({
+                  id,
+                  name,
+                  date,
+                  endDate,
+                  start,
+                  end,
+                  venue,
+                  coverage,
+                  crew: [],
+                }),
+              );
+            return {
+              revision: row.revision,
+              data: {
+                bookings: [
+                  {
+                    id,
+                    date,
+                    status,
+                    acceptedOn,
+                    events,
+                    ...(structuredOps &&
+                      acceptedOn && {
+                        estimateId: booking.estimateId,
+                        version: booking.version,
+                      }),
+                  },
+                ],
+              },
+            };
+          },
+          { readConcern: { level: 'snapshot' } },
+        ),
+      );
+      res.json(response);
+      return;
+    }
     requireRead(
       role,
       'clients',
@@ -521,7 +788,6 @@ export function salesRoutes(c: StudioCollections) {
       'finance',
       'delivery',
     );
-    const key = parse(id, req.params.id);
     const { tab } = parse(
       z.strictObject({
         tab: z

@@ -13,6 +13,7 @@ const query = z.strictObject({
   view: z.enum([
     'history',
     'options',
+    'expense-options',
     'allocation',
     'job',
     'expenses',
@@ -24,6 +25,7 @@ const query = z.strictObject({
   key: text,
   mode: text,
   selected: text,
+  export: z.literal('1').optional(),
   from: z.union([z.iso.date(), z.literal('')]).default(''),
   to: z.union([z.iso.date(), z.literal('')]).default(''),
   page: z.coerce.number().int().min(1).max(100000).default(1),

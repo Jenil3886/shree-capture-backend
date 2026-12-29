@@ -1,7 +1,9 @@
-export type WorkspaceRole = 'owner' | 'manager' | 'editor' | 'portfolio-editor';
+export type WorkspaceRole =
+  'owner' | 'manager' | 'editor' | 'portfolio-editor' | 'custom';
 
 export const rolePermissions: Record<WorkspaceRole, readonly string[]> = {
   owner: ['*'],
+  custom: [],
   manager: [
     'studio.read',
     'members.read',
@@ -39,7 +41,8 @@ export function normalizeRole(value: unknown): WorkspaceRole | undefined {
   return value === 'owner' ||
     value === 'manager' ||
     value === 'editor' ||
-    value === 'portfolio-editor'
+    value === 'portfolio-editor' ||
+    value === 'custom'
     ? value
     : undefined;
 }
@@ -51,6 +54,7 @@ export function canInvite(
   delegate = false,
 ) {
   if (role === 'owner') return false;
+  if (role === 'custom') return actor === 'owner';
   return (
     actor === 'owner' ||
     (actor === 'manager' &&

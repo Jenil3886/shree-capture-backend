@@ -112,6 +112,8 @@ test(
         ...(role === 'editor' ? { memberId: id } : {}),
       });
     }
+    const sent: { to: string; token: string }[] = [];
+    let failDelivery = false;
     const app = await createApp({
       db,
       auth: {
@@ -120,7 +122,20 @@ test(
         secure: false,
         sameSite: 'lax',
       },
-      workspaceAccess: { adminEmails: new Set() },
+      workspaceAccess: {
+        adminEmails: new Set(),
+        mail: {
+          verify: async () => {},
+          send: async (to, _subject, body) => {
+            if (failDelivery) throw new Error('Fixture delivery failure');
+            const token = /#token=([\w-]+)/.exec(body)?.[1];
+            if (token) {
+              assert.ok(body.includes(origin + '/studio/invitations/accept'));
+              sent.push({ to, token });
+            }
+          },
+        },
+      },
     });
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
@@ -1884,8 +1899,20 @@ test(
             deliverables: ['Reels'],
             price: 3100,
             paymentTerms: [
-              { id: depositId, name: 'Reservation deposit', paymentTrigger: 'booking', mode: 'percentage', value: 5000 },
-              { id: randomUUID(), name: 'On delivery', paymentTrigger: 'delivery', mode: 'remaining', value: 0 },
+              {
+                id: depositId,
+                name: 'Reservation deposit',
+                paymentTrigger: 'booking',
+                mode: 'percentage',
+                value: 5000,
+              },
+              {
+                id: randomUUID(),
+                name: 'On delivery',
+                paymentTrigger: 'delivery',
+                mode: 'remaining',
+                value: 0,
+              },
             ],
             discount: 100,
             extras: 0,
@@ -2207,8 +2234,850 @@ test(
       },
     );
     await t.test(
+      'the Owner can provision an active profile with a one-time invitation',
+      async () => {
+        const email = 'new-member@example.test';
+        const created = await call('members', owner, {
+          name: 'New member',
+          type: 'Internal',
+          phone: '',
+          email,
+          joined: '',
+          roles: [],
+          skills: [],
+          notes: '',
+          active: true,
+          unavailable: [],
+          revision: 0,
+        });
+        assert.equal(created.status, 201);
+        const { id } = await created.json();
+        const endpoint = 'members/' + id + '/access';
+        const input = { role: 'editor', currentPassword: password };
+        assert.equal((await call(endpoint, '', input)).status, 401);
+        assert.equal((await call(endpoint, manager, input)).status, 403);
+        assert.equal(
+          (await call(endpoint, owner, { ...input, currentPassword: 'wrong' }))
+            .status,
+          403,
+        );
+        assert.equal(
+          (await call(endpoint, owner, { ...input, role: 'owner' })).status,
+          422,
+        );
+        failDelivery = true;
+        assert.equal((await call(endpoint, owner, input)).status, 503);
+        failDelivery = false;
+        assert.equal(await users.findOne({ emailNormalized: email }), null);
+        const profile = await (await call('members/' + id, owner)).json();
+        assert.equal(profile.invitation.delivery, 'failed');
+        assert.ok(profile.invitation.expiresAt);
+        assert.equal((await call(endpoint, owner, input)).status, 409);
+        const resent = await call(
+          'team/invitations/' + profile.invitation.id + '/resend',
+          owner,
+          {},
+        );
+        assert.equal(resent.status, 201);
+        assert.equal((await resent.json()).delivery, 'sent');
+        assert.equal(sent.filter((message) => message.to === email).length, 1);
+        const token = sent.find((message) => message.to === email)?.token;
+        assert.ok(token);
+        const credential = randomUUID().slice(0, 8);
+        const redeem = {
+          token,
+          password: credential,
+          confirmation: credential,
+        };
+        assert.equal(
+          (await call('access/invite/accept', '', redeem)).status,
+          201,
+        );
+        assert.equal(
+          (await call('access/invite/accept', '', redeem)).status,
+          410,
+        );
+        const account = await users.findOne({ emailNormalized: email });
+        assert.equal(account?.memberId, id);
+        assert.equal(account?.role, 'editor');
+        const signedIn = await call('login', '', {
+          email,
+          password: credential,
+        });
+        assert.equal(signedIn.status, 200);
+        const cookie = signedIn.headers.get('set-cookie')!.split(';')[0];
+        assert.equal((await call('my-shoots', cookie)).status, 200);
+        assert.equal((await call('billing', cookie)).status, 403);
+
+        const existingEmail = 'existing-member@example.test';
+        await users.insertOne({
+          _id: existingEmail,
+          emailNormalized: existingEmail,
+          role: 'manager',
+          passwordHash,
+          revision: 1,
+          createdAt: new Date(),
+        });
+        const existingLogin = await call('login', '', {
+          email: existingEmail,
+          password,
+        });
+        assert.equal(existingLogin.status, 200);
+        const existingCookie = existingLogin.headers
+          .get('set-cookie')!
+          .split(';')[0];
+        const profileForLink = await call('members', owner, {
+          name: 'Existing member',
+          type: 'Internal',
+          phone: '',
+          email: existingEmail,
+          joined: '',
+          roles: [],
+          skills: [],
+          notes: '',
+          active: true,
+          unavailable: [],
+          revision: 0,
+        });
+        assert.equal(profileForLink.status, 201);
+        const existingMember = (await profileForLink.json()).id;
+        const linkEndpoint = 'members/' + existingMember + '/access';
+        assert.equal((await call(linkEndpoint, owner, input)).status, 409);
+        const linked = await call(linkEndpoint, owner, {
+          ...input,
+          role: 'manager',
+        });
+        assert.equal(linked.status, 200);
+        assert.deepEqual(await linked.json(), { status: 'linked' });
+        const linkedAccount = await users.findOne({ _id: existingEmail });
+        assert.equal(linkedAccount?.memberId, existingMember);
+        assert.equal(linkedAccount?.passwordHash, passwordHash);
+        assert.equal(linkedAccount?.role, 'manager');
+        assert.equal((await call('session', existingCookie)).status, 401);
+        assert.equal(
+          sent.some((message) => message.to === existingEmail),
+          false,
+        );
+      },
+    );
+    await t.test(
+      'custom invitations enforce assigned records and revoke sessions when grants change',
+      async () => {
+        // This lifecycle has its own reauthentication budget like a separate Owner session window.
+        await studioCollections(db).limits.deleteMany({});
+        const email = 'custom-scope@example.test';
+        const member = await call('members', owner, {
+          name: 'Scoped member',
+          type: 'Internal',
+          phone: '',
+          email,
+          joined: '',
+          roles: [],
+          skills: [],
+          notes: '',
+          active: true,
+          unavailable: [],
+          revision: 0,
+        });
+        assert.equal(member.status, 201);
+        const memberId = (await member.json()).id;
+        const roleUrl = 'team/access-roles/';
+        const grants = {
+          clients: { scope: 'assigned', export: false },
+          assignments: { scope: 'own', export: false, edit: true },
+          calendar: { scope: 'assigned', export: false },
+          estimates: { scope: 'assigned', export: false, list: true },
+          bookings: { scope: 'assigned', export: false, list: true },
+          enquiries: { scope: 'assigned', export: false, details: true },
+          delivery: { scope: 'assigned', export: false, edit: true },
+          payments: { scope: 'assigned', export: true },
+          documents: { scope: 'assigned', export: false },
+        };
+        const definition = {
+          name: 'Scoped billing',
+          description: '',
+          kind: 'role',
+          grants,
+          currentPassword: password,
+        };
+        assert.equal(
+          (await call(roleUrl + 'new', manager, definition, 'PUT')).status,
+          403,
+        );
+        assert.equal(
+          (
+            await call(
+              roleUrl + 'new',
+              owner,
+              {
+                ...definition,
+                grants: { owner: { scope: 'all', export: true } },
+              },
+              'PUT',
+            )
+          ).status,
+          422,
+        );
+        const role = await call(roleUrl + 'new', owner, definition, 'PUT');
+        assert.equal(role.status, 201);
+        const roleId = (await role.json()).id;
+        assert.equal(
+          (
+            await call('members/' + memberId + '/access', owner, {
+              role: 'custom',
+              accessRoleId: roleId,
+              currentPassword: password,
+            })
+          ).status,
+          201,
+        );
+        const token = sent.find((message) => message.to === email)?.token;
+        assert.ok(token);
+        const credential = 'eightkey';
+        const redeem = {
+          token,
+          password: credential,
+          confirmation: credential,
+        };
+        assert.equal(
+          (await call('access/invite/accept', '', redeem)).status,
+          201,
+        );
+        assert.equal(
+          (await call('access/invite/accept', '', redeem)).status,
+          410,
+        );
+        const customLogin = async () => {
+          const response = await call('login', '', {
+            email,
+            password: credential,
+          });
+          assert.equal(response.status, 200);
+          assert.deepEqual((await response.json()).access, grants);
+          return response.headers.get('set-cookie')!.split(';')[0];
+        };
+        const cookie = await customLogin();
+        const issuedPasswordHash = (
+          await studioCollections(db).users.findOne({ _id: email })
+        )?.passwordHash;
+        assert.ok(issuedPasswordHash);
+        const visible = randomUUID();
+        const other = randomUUID();
+        const paymentId = randomUUID();
+        const receipt = randomUUID();
+        const document = randomUUID();
+        const hiddenDocument = randomUUID();
+        const assignmentId = randomUUID();
+        const shootId = randomUUID();
+        const hiddenShoot = randomUUID();
+        const otherAssignment = randomUUID();
+        const editingJob = randomUUID();
+        const editingOutput = randomUUID();
+        const hiddenOutput = randomUUID();
+        const editTask = randomUUID();
+        const event = (id: string, name: string) => ({
+          id,
+          name,
+          date: '2026-11-01',
+          start: '',
+          end: '',
+          venue: 'Wedding venue',
+          clientId: other,
+          coverage: ['Photography'],
+          crew: ['PRIVATE CREW'],
+        });
+        const fixtures = studioCollections(db);
+        const booking = (id: string) => ({
+          id,
+          clientId: id,
+          estimateId: id,
+          version: 1,
+          events:
+            id === visible
+              ? [
+                  event(shootId, 'Assigned ceremony'),
+                  event(hiddenShoot, 'Hidden shoot'),
+                ]
+              : [],
+          deliverables: [],
+          milestones: [],
+          orderId: '',
+          date: '2026-11-01',
+          total: 1000,
+          status: 'Confirmed' as const,
+          activity: [],
+        });
+        const settings = (await workspaceData.findOne({ _id: 'studio' }))!.data
+          .settings;
+        const paper = (id: string, bookingId: string, number: string) => ({
+          id,
+          bookingId,
+          number,
+          kind: 'Booking Order Form' as const,
+          client: {
+            id: bookingId,
+            name: 'PRIVATE RECIPIENT',
+            phone: '',
+            couple: '',
+            address: '',
+          },
+          studio: settings,
+          date: '2026-11-01',
+          events: [],
+          deliverables: [],
+          total: 1000,
+          received: 0,
+          rows: [],
+          note: '',
+        });
+        await workspaceData.updateOne(
+          { _id: 'studio' },
+          {
+            $push: {
+              'data.clients': {
+                $each: [
+                  {
+                    id: visible,
+                    name: 'Fixture visible',
+                    phone: 'PRIVATE PHONE',
+                    couple: '',
+                    address: 'PRIVATE ADDRESS',
+                  },
+                  {
+                    id: other,
+                    name: 'Fixture hidden',
+                    phone: '',
+                    couple: '',
+                    address: '',
+                  },
+                ],
+              },
+              'data.bookings': { $each: [booking(visible), booking(other)] },
+              'data.quotes': {
+                $each: [
+                  {
+                    id: visible,
+                    clientId: visible,
+                    number: 'ASSIGNED-EST',
+                    bookingId: visible,
+                    accepted: 1,
+                    versions: [],
+                  },
+                  {
+                    id: other,
+                    clientId: other,
+                    number: 'OTHER-EST',
+                    bookingId: other,
+                    accepted: 1,
+                    versions: [],
+                  },
+                ],
+              },
+              'data.leads': {
+                $each: [
+                  {
+                    id: visible,
+                    clientId: visible,
+                    estimateId: visible,
+                    request: 'Assigned enquiry',
+                    source: 'Phone',
+                    followup: '2026-11-01',
+                  },
+                  {
+                    id: other,
+                    clientId: other,
+                    estimateId: other,
+                    request: 'Hidden enquiry',
+                    source: 'Phone',
+                    followup: '2026-11-01',
+                  },
+                ],
+              },
+              'data.documents': {
+                $each: [
+                  paper(document, visible, 'ASSIGNED-ORDER'),
+                  paper(hiddenDocument, other, 'OTHER-ORDER'),
+                  {
+                    ...paper(receipt, visible, 'MIXED-RECEIPT'),
+                    kind: 'Payment Receipt',
+                  },
+                ],
+              },
+              'data.payments': {
+                id: paymentId,
+                bookingId: visible,
+                milestoneId: '',
+                amount: 1000,
+                date: '2026-11-01',
+                mode: 'Cash',
+                note: 'PRIVATE NOTE',
+                kind: 'Payment',
+                receiptId: receipt,
+                splits: [
+                  { project: visible, paise: 20000 },
+                  { project: other, paise: 80000 },
+                ],
+              },
+            },
+          },
+        );
+        await fixtures.workAssignments.insertOne({
+          _id: assignmentId,
+          revision: 1,
+          memberId,
+          scope: { kind: 'booking', projectId: visible, eventId: shootId },
+          project: 'Fixture project',
+          role: 'Photographer',
+          leadMinutes: 0,
+          notes: 'PRIVATE NOTE',
+          responsibilities: '',
+          status: 'Confirmed',
+          intervals: [],
+          history: [],
+        });
+        const assignment = (await fixtures.workAssignments.findOne({
+          _id: assignmentId,
+        }))!;
+        await fixtures.workAssignments.insertMany([
+          { ...assignment, _id: otherAssignment, memberId: randomUUID() },
+          {
+            ...assignment,
+            _id: editTask,
+            scope: {
+              kind: 'editing',
+              projectId: editingJob,
+              eventId: editingOutput,
+            },
+            editing: {
+              name: 'Highlights',
+              unit: 'video',
+              quantity: 1,
+              due: '2026-11-15',
+              submitted: 0,
+              accepted: 0,
+            },
+          },
+        ]);
+        const output = (id: string, name: string) => ({
+          id,
+          name,
+          service: 'Video',
+          quantity: 1,
+          unit: 'video',
+          start: '',
+          due: '2026-11-15',
+          instructions: '',
+          files: [],
+          batches: [],
+        });
+        await fixtures.editingJobs.insertOne({
+          _id: editingJob,
+          ref: 'ED-TEST',
+          clientId: other,
+          name: 'Assigned editing',
+          brief: 'PRIVATE BRIEF',
+          external: '',
+          priority: 'Normal',
+          due: '2026-11-15',
+          created: '2026-11-01',
+          revision: 0,
+          state: 'Active',
+          history: [],
+          outputs: [
+            output(editingOutput, 'Highlights'),
+            output(hiddenOutput, 'PRIVATE OUTPUT'),
+          ],
+        });
+
+        const nativeClients = await call('clients?q=fixture', cookie);
+        assert.equal(nativeClients.status, 200);
+        assert.deepEqual((await nativeClients.json()).items, [
+          { id: visible, name: 'Fixture visible' },
+        ]);
+        assert.equal((await call('clients/' + other, cookie)).status, 404);
+        assert.equal((await call('clients/options', cookie)).status, 403);
+        assert.equal(
+          (await call('clients/' + visible + '?projectPage=2', cookie)).status,
+          400,
+        );
+        const register = await call('document-register', cookie);
+        assert.equal(register.status, 200);
+        const papers = JSON.stringify(await register.json());
+        assert.match(papers, /ASSIGNED-ORDER/);
+        assert.doesNotMatch(
+          papers,
+          /OTHER-ORDER|MIXED-RECEIPT|PRIVATE RECIPIENT/,
+        );
+        assert.equal(
+          (await call('documents/' + document + '?view=preview', cookie))
+            .status,
+          403,
+        );
+        const estimates = await call('sales/estimates', cookie);
+        assert.equal(estimates.status, 200);
+        assert.deepEqual((await estimates.json()).data.estimateRows, [
+          { id: visible, number: 'ASSIGNED-EST', date: '', status: 'Booked' },
+        ]);
+        const bookings = await call('sales/bookings', cookie);
+        assert.equal(bookings.status, 200);
+        assert.deepEqual((await bookings.json()).data.bookingRows, [
+          { id: visible, date: '2026-11-01', status: 'Confirmed' },
+        ]);
+        const enquiries = await call('sales/enquiries', cookie);
+        assert.equal(enquiries.status, 200);
+        const enquiryRows = await enquiries.json();
+        assert.equal(enquiryRows.total, 1);
+        assert.equal(enquiryRows.data.leads[0].request, 'Assigned enquiry');
+        assert.equal(enquiryRows.data.leads[0].estimateId, undefined);
+        assert.equal(enquiryRows.data.clients[0].phone, undefined);
+        assert.equal(
+          (await call('sales/enquiries?lead=' + other, cookie)).status,
+          404,
+        );
+        assert.equal(
+          (await call('sales/estimate?id=' + visible, cookie)).status,
+          403,
+        );
+        assert.equal(
+          (await call('sales/bookings/' + visible, cookie)).status,
+          403,
+        );
+        const nativeCalendar = await call(
+          'operations/calendar?month=2026-11',
+          cookie,
+        );
+        assert.equal(nativeCalendar.status, 200);
+        const month = JSON.stringify(await nativeCalendar.json());
+        assert.match(month, /Assigned ceremony/);
+        assert.doesNotMatch(month, /Hidden shoot|PRIVATE CREW/);
+        assert.equal(
+          (await call('operations/calendar?id=' + hiddenShoot, cookie)).status,
+          404,
+        );
+        assert.equal((await call('operations/dashboard', cookie)).status, 403);
+
+        const nativeAssignments = await call('assignments', cookie);
+        assert.equal(nativeAssignments.status, 200);
+        const nativeList = await nativeAssignments.json();
+        assert.equal(nativeList.total, 1);
+        assert.equal(nativeList.items[0]._id, assignmentId);
+        assert.equal(nativeList.items[0].notes, undefined);
+        assert.equal(
+          (await call('assignments/' + otherAssignment, cookie)).status,
+          404,
+        );
+        assert.equal(
+          (await call('assignments/schedule?month=2026-11', cookie)).status,
+          403,
+        );
+        function advance(id: string, revision: number, status: string) {
+          return call('assignments', cookie, {
+            requestId: randomUUID(),
+            operation: { type: 'advance', id, revision, status },
+          });
+        }
+        assert.equal(
+          (await advance(otherAssignment, 1, 'In progress')).status,
+          403,
+        );
+        assert.equal((await advance(assignmentId, 1, 'Completed')).status, 403);
+        assert.equal(
+          (await advance(assignmentId, 1, 'In progress')).status,
+          200,
+        );
+        assert.equal((await advance(assignmentId, 2, 'Submitted')).status, 200);
+
+        const job = await call('editing/' + editingJob, cookie);
+        assert.equal(job.status, 200);
+        const jobContent = JSON.stringify(await job.json());
+        assert.match(jobContent, /Highlights/);
+        assert.doesNotMatch(jobContent, /PRIVATE BRIEF|PRIVATE OUTPUT/);
+        const start = {
+          requestId: randomUUID(),
+          operation: {
+            type: 'start',
+            id: editingJob,
+            output: editingOutput,
+            task: editTask,
+            revision: 0,
+          },
+        };
+        assert.equal(
+          (
+            await call('editing', cookie, {
+              ...start,
+              operation: { ...start.operation, output: hiddenOutput },
+            })
+          ).status,
+          403,
+        );
+        assert.equal((await call('editing', cookie, start)).status, 200);
+        assert.equal((await call('editing', cookie, start)).status, 200);
+        assert.equal(
+          (
+            await call('editing', cookie, {
+              requestId: randomUUID(),
+              operation: {
+                ...start.operation,
+                type: 'submit',
+                revision: 1,
+                quantity: 1,
+              },
+            })
+          ).status,
+          200,
+        );
+        assert.equal(
+          (await call('editing/workload/' + memberId, cookie)).status,
+          403,
+        );
+
+        for (const path of [
+          'billing',
+          'records',
+          'commands',
+          'documents',
+          roleUrl,
+        ]) {
+          const denied = await call(
+            path,
+            cookie,
+            path === 'commands' ? {} : undefined,
+          );
+          assert.equal(denied.status, 403, path);
+        }
+        assert.equal((await call('my-access/expenses', cookie)).status, 403);
+        assert.equal(
+          (
+            await call(
+              'my-access/clients?' + new URLSearchParams({ id: other }),
+              cookie,
+            )
+          ).status,
+          404,
+        );
+        assert.equal(
+          (await call('my-access/clients?export=1', cookie)).status,
+          403,
+        );
+        assert.deepEqual(
+          await (await call('my-access/clients?q=fixture', cookie)).json(),
+          {
+            items: [{ id: visible, title: 'Fixture visible' }],
+            total: 1,
+          },
+        );
+        const exported = await call('my-access/payments?export=1', cookie);
+        assert.equal(exported.status, 200);
+        assert.match(
+          exported.headers.get('Content-Disposition') ?? '',
+          /attachment/,
+        );
+        assert.deepEqual(await exported.json(), [
+          {
+            id: paymentId,
+            title: 'Payment',
+            date: '2026-11-01',
+            amountPaise: 20000,
+          },
+        ]);
+        assert.deepEqual(
+          await (
+            await call('my-access/assignments?id=' + assignmentId, cookie)
+          ).json(),
+          {
+            items: [
+              {
+                id: assignmentId,
+                title: 'Fixture project',
+                status: 'Submitted',
+              },
+            ],
+            total: 1,
+          },
+        );
+        await fixtures.workAssignments.updateOne(
+          { _id: assignmentId },
+          { $set: { status: 'Cancelled' } },
+        );
+        assert.deepEqual(
+          await (await call('my-access/clients', cookie)).json(),
+          { items: [], total: 0 },
+        );
+        assert.equal(
+          (
+            await call(roleUrl + roleId + '/archive', owner, {
+              currentPassword: password,
+              revision: 1,
+            })
+          ).status,
+          409,
+        );
+        const changed = await call(
+          roleUrl + roleId,
+          owner,
+          { ...definition, grants: {}, revision: 1 },
+          'PUT',
+        );
+        assert.equal(changed.status, 200);
+        assert.equal((await call('session', cookie)).status, 401);
+        const lockedLogin = await call('login', '', {
+          email,
+          password: credential,
+        });
+        assert.equal(lockedLogin.status, 200);
+        const locked = lockedLogin.headers.get('set-cookie')!.split(';')[0];
+        assert.equal((await call('my-access/clients', locked)).status, 403);
+        const broaderGrants = {
+          clients: { scope: 'all', export: false },
+          members: { scope: 'own', export: false },
+          expenses: { scope: 'all', export: false },
+          'profit-loss': { scope: 'all', export: false },
+          'activity-log': { scope: 'own', export: false },
+        };
+        const replacement = await call(
+          roleUrl + 'new',
+          owner,
+          {
+            ...definition,
+            name: 'Client directory and own profile',
+            grants: broaderGrants,
+          },
+          'PUT',
+        );
+        assert.equal(replacement.status, 201);
+        const replacementId = (await replacement.json()).id;
+        const assignRole = (accessRoleId: string | null) =>
+          call(roleUrl + 'assign/' + email, owner, {
+            roleId: accessRoleId,
+            currentPassword: password,
+          });
+        assert.equal((await assignRole(replacementId)).status, 204);
+        assert.equal((await call('session', locked)).status, 401);
+        const broaderLogin = await call('login', '', {
+          email,
+          password: credential,
+        });
+        assert.equal(broaderLogin.status, 200);
+        const broaderCookie = broaderLogin.headers
+          .get('set-cookie')!
+          .split(';')[0];
+        assert.equal(
+          (await call('billing?view=expenses', broaderCookie)).status,
+          200,
+        );
+        assert.equal(
+          (await call('billing?view=legacy', broaderCookie)).status,
+          200,
+        );
+        for (const endpoint of [
+          'billing',
+          'billing?view=history',
+          'billing?view=options',
+          'reports',
+          'documents',
+        ]) {
+          assert.equal(
+            (await call(endpoint, broaderCookie)).status,
+            403,
+            endpoint,
+          );
+        }
+        assert.equal(
+          (await call('billing?view=expenses', broaderCookie, {})).status,
+          403,
+        );
+        assert.equal((await call('commands', broaderCookie, {})).status, 403);
+        assert.equal((await call('editing', broaderCookie, start)).status, 403);
+        await fixtures.workspaceAudit.insertMany([
+          {
+            action: 'auth.login',
+            actor: email,
+            target: email,
+            result: 'success',
+            timestamp: new Date(),
+          },
+          {
+            action: 'auth.login',
+            actor: 'hidden@example.test',
+            target: 'hidden@example.test',
+            result: 'success',
+            timestamp: new Date(),
+          },
+          {
+            action: 'iam.role.assign',
+            actor: 'hidden@example.test',
+            target: email,
+            result: 'success',
+            timestamp: new Date(),
+          },
+        ]);
+        const securityHistory = await call('audit?page=1', broaderCookie);
+        assert.equal(securityHistory.status, 200);
+        assert.doesNotMatch(
+          JSON.stringify((await securityHistory.json()).items),
+          /hidden@example.test|iam.role.assign/,
+        );
+        const hiddenHistory = await call('audit?q=hidden', broaderCookie);
+        assert.equal((await hiddenHistory.json()).total, 0);
+        assert.equal(
+          (await call('business-activity', broaderCookie)).status,
+          403,
+        );
+        const broaderClients = await (
+          await call('my-access/clients?q=fixture', broaderCookie)
+        ).json();
+        assert.equal(broaderClients.total, 2);
+        assert.deepEqual(
+          await (await call('my-access/members', broaderCookie)).json(),
+          {
+            items: [{ id: memberId, title: 'Scoped member', status: 'Active' }],
+            total: 1,
+          },
+        );
+        assert.equal(
+          (await call('my-access/payments?export=1', broaderCookie)).status,
+          403,
+        );
+        assert.equal(
+          (
+            await call(roleUrl + 'assign/' + email, owner, {
+              roleId: null,
+              currentPassword: password,
+            })
+          ).status,
+          204,
+        );
+        assert.equal((await call('session', broaderCookie)).status, 401);
+        const restored = await call('login', '', {
+          email,
+          password: credential,
+        });
+        assert.equal(restored.status, 200);
+        const restoredIdentity = await restored.json();
+        assert.equal(restoredIdentity.role, 'editor');
+        assert.equal(restoredIdentity.access, undefined);
+        assert.equal(
+          (await studioCollections(db).users.findOne({ _id: email }))
+            ?.passwordHash,
+          issuedPasswordHash,
+        );
+        assert.equal(
+          (
+            await call(roleUrl + roleId + '/archive', owner, {
+              currentPassword: password,
+              revision: 2,
+            })
+          ).status,
+          204,
+        );
+      },
+    );
+
+    await t.test(
       'revoke all checks the password and invalidates independent sessions only for this account',
       async () => {
+        await studioCollections(db).limits.deleteMany({});
         const second = await login('owner');
         assert.notEqual(owner, second);
         const revoke = (currentPassword: string) =>

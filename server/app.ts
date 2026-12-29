@@ -1,3 +1,6 @@
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
+import { WorkspaceError } from './workspaceCommands.js';
 import { retireLegacyWorker } from './legacyFrontend.js';
 import { environmentMode, isProduction } from './environment.js';
 import type { createClientEnquiryPilot } from './clientEnquiryPilot.js';
@@ -285,7 +288,11 @@ export async function createApp({
       db.client,
       quotationRuntime,
     );
-    const staff = staffQuotationRoutes(quotations, quotationRuntime);
+    const staff = staffQuotationRoutes(
+      quotations,
+      quotationRuntime,
+      collections,
+    );
     if (!isProduction())
       staff.use(
         '/operations',
@@ -481,8 +488,40 @@ export async function createApp({
   }
   app.use(
     '/api/photos',
-    photoRoutes(collections.photos, workspace.requireOwner, storage, (ok) =>
-      health.observe('cloudinary', ok),
+    photoRoutes(
+      collections.photos,
+      workspace.requireMediaEditor,
+      storage,
+      (ok) => health.observe('cloudinary', ok),
+      (res, placement, save) => {
+        if (res.locals.workspaceActor.role !== 'custom') return save();
+        return db.client.withSession((session) =>
+          session.withTransaction(async () => {
+            const actor = await verifyCustomWrite(
+              collections,
+              session,
+              res.locals as Parameters<typeof verifyCustomWrite>[2],
+            );
+            const grant = customGrant(actor, 'media');
+            if (grant?.scope !== 'all' || !grant.edit)
+              throw new WorkspaceError(403, 'Website photo access changed.');
+            const result = await save(session);
+            if (result)
+              await collections.workspaceAudit.insertOne(
+                {
+                  actor: actor.email,
+                  action: 'photos.replace',
+                  category: 'business',
+                  target: placement,
+                  timestamp: new Date(),
+                  result: 'success',
+                },
+                { session },
+              );
+            return result;
+          }),
+        );
+      },
     ),
   );
   app.use('/api', (_req, res) =>

@@ -1,3 +1,5 @@
+import { customGrant } from './iamRecords.js';
+import { documentScope } from './documentRegister.js';
 import { isProduction } from './environment.js';
 import { deliveryRules } from './packageDelivery.js';
 import { errorDetails, serviceFailure, serviceLog } from './serviceLog.js';
@@ -39,7 +41,13 @@ import {
 import { validatePdf, type QuotationRuntime } from './quotationArtifacts.js';
 import { WorkspaceError } from './workspaceCommands.js';
 
-export type Actor = { email: string; role: 'owner' | 'manager' };
+export type Actor =
+  | { email: string; role: 'owner' | 'manager' }
+  | {
+      email: string;
+      role: 'custom';
+      authorize: (session: ClientSession) => Promise<void>;
+    };
 type State =
   | 'open'
   | 'revision-requested'
@@ -515,6 +523,7 @@ export function quotationService(
     let result: { id: string; version: number };
     try {
       result = await transaction(async (session) => {
+        if (actor.role === 'custom') await actor.authorize(session);
         const replay = await receipt(
           input.requestId,
           actor.email,
@@ -695,9 +704,10 @@ export function quotationService(
       });
     } catch (err) {
       if (!(err instanceof MongoServerError) || err.code !== 11000) throw err;
-      const replay = await transaction((session) =>
-        receipt(input.requestId, actor.email, digest, session),
-      );
+      const replay = await transaction(async (session) => {
+        if (actor.role === 'custom') await actor.authorize(session);
+        return receipt(input.requestId, actor.email, digest, session);
+      });
       if (!replay)
         return conflict(
           'Another issue request saved first. Reload the quotation.',
@@ -762,6 +772,44 @@ export function quotationService(
       filename: filename(doc.content),
     };
   }
+  async function archiveForRole(
+    actor: Parameters<typeof customGrant>[0] & { memberId?: string },
+    quoteId: string,
+    version: number,
+  ) {
+    const grant = customGrant(actor, 'documents');
+    if (
+      !grant?.download ||
+      (grant.scope !== 'all' && (grant.scope !== 'assigned' || !actor.memberId))
+    )
+      return denied();
+    const issue = await mongo.withSession((session) =>
+      session.withTransaction(
+        async () => {
+          const workspace = await c.workspaceData.findOne(
+            { _id: 'studio' },
+            { session },
+          );
+          const scope = await documentScope(
+            c,
+            session,
+            workspace?.data,
+            grant.scope === 'assigned' ? actor.memberId : undefined,
+          );
+          if (!scope.canReadEstimate(quoteId))
+            error(404, 'Issued quotation not found.');
+          return issueFor(issueKey(quoteId, version), session);
+        },
+        { readConcern: { level: 'snapshot' } },
+      ),
+    );
+    return {
+      ...(await pdf(issue._id)),
+      number: issue.content.number,
+      version,
+      filename: filename(issue.content),
+    };
+  }
   async function states() {
     return Object.fromEntries(await activeStates(c, now));
   }
@@ -781,7 +829,7 @@ export function quotationService(
       .limit(60)
       .toArray();
     const evidence =
-      actor.role === 'owner'
+      actor.role === 'owner' || actor.role === 'custom'
         ? await c.quoteEvidence.findOne({ _id: quoteId })
         : null;
     return {
@@ -818,9 +866,11 @@ export function quotationService(
           version: evidence.version,
           acceptedAt: evidence.acceptedAt,
           method: evidence.method,
-          actor: evidence.actor,
-          contentChecksum: evidence.checksum,
-          pdfChecksum: evidence.pdfChecksum,
+          ...(actor.role === 'owner' && {
+            actor: evidence.actor,
+            contentChecksum: evidence.checksum,
+            pdfChecksum: evidence.pdfChecksum,
+          }),
         },
       }),
     };
@@ -837,6 +887,14 @@ export function quotationService(
     await pdf(key);
     const token = randomBytes(32).toString('base64url');
     const timestamps = await transaction(async (session) => {
+      if (actor.role === 'custom') {
+        await actor.authorize(session);
+        if (
+          !(await c.quoteConfiguration.findOne({ _id: 'studio' }, { session }))
+            ?.value.managerIssue
+        )
+          denied();
+      }
       const control = await lock(quoteId, session);
       const doc = await issueFor(key, session);
       const issued =
@@ -1392,6 +1450,7 @@ export function quotationService(
     preview,
     issue,
     archive,
+    archiveForRole,
     detail,
     share,
     staffAction,

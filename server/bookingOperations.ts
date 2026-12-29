@@ -1,3 +1,6 @@
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
+import type { ClientSession } from 'mongodb';
 import {
   claimNewDocuments,
   prepareDocumentSequences,
@@ -184,9 +187,11 @@ export async function bookingOperations(
     { serial: 1 },
     { unique: true, partialFilterExpression: { serial: { $gt: '' } } },
   );
-  router.use((_, res, next) => {
-    if ((res.locals.workspaceActor as Actor).role !== 'owner')
-      fail('Owner approval required.', 403);
+  router.use((req, res, next) => {
+    const identity = res.locals.workspaceActor;
+    if (identity.role === 'custom' && req.method === 'POST' && req.path === '/')
+      return next();
+    if (identity.role !== 'owner') fail('Owner approval required.', 403);
     next();
   });
   router.get('/equipment', async (req, res) => {
@@ -328,10 +333,62 @@ export async function bookingOperations(
     const parsed = request.safeParse(req.body);
     if (!parsed.success)
       fail('Check operation details and required evidence.', 422);
-    const { quoteId, version, requestId, action: a } = parsed.data,
-      actor = res.locals.workspaceActor as Actor;
+    const { quoteId, version, requestId, action: a } = parsed.data;
+    const identity = res.locals.workspaceActor;
+    const custom = identity.role === 'custom';
+    const authorize = (current: Parameters<typeof customGrant>[0]) => {
+      const grant = customGrant(current, 'bookings');
+      const estimate = customGrant(current, 'estimates');
+      const delivery = customGrant(current, 'delivery');
+      const sales =
+        estimate?.scope === 'all' && estimate.details && estimate.structured;
+      const bookingAccess = grant?.scope === 'all' && grant.details;
+      const production = delivery?.scope === 'all' && delivery.details;
+      const allowed =
+        (bookingAccess &&
+          ((a.type === 'preview' &&
+            (grant.resources ||
+              grant.recordEvent ||
+              grant.cancel ||
+              (sales && (grant.convert || grant.schedule)))) ||
+            (a.type === 'confirm' &&
+              sales &&
+              grant.convert &&
+              !a.advanceException &&
+              !a.resourceException) ||
+            (a.type === 'cancel' && grant.cancel) ||
+            (a.type === 'timing' && sales && grant.schedule) ||
+            (grant.resources &&
+              ['supplier', 'reserve', 'internal', 'equipment'].includes(
+                a.type,
+              )) ||
+            (a.type === 'completeEvent' && grant.recordEvent))) ||
+        (production &&
+          ((a.type === 'preview' && (delivery.plan || delivery.deliver)) ||
+            (delivery.plan &&
+              ['workflow', 'stage', 'trigger', 'deadline'].includes(a.type)) ||
+            (a.type === 'handoff' && delivery.deliver && delivery.approve)));
+      if (!allowed) fail('This operation requires additional access.', 403);
+    };
+    if (custom) authorize(identity);
+    const assertCurrent = async (session: ClientSession) => {
+      const current = await verifyCustomWrite(
+        c,
+        session,
+        res.locals as Parameters<typeof verifyCustomWrite>[2],
+      );
+      authorize(current);
+    };
+    const actor: Actor = custom
+      ? { role: 'custom', email: identity.email, authorize: assertCurrent }
+      : identity;
     const key = quoteId + ':' + version,
-      digest = checksum(canonical({ actor, ...parsed.data })),
+      digest = checksum(
+        canonical({
+          actor: custom ? { role: 'custom', email: actor.email } : actor,
+          ...parsed.data,
+        }),
+      ),
       now = runtime.now?.() ?? new Date(),
       today = studioDay(now);
     const archived =
@@ -340,6 +397,7 @@ export async function bookingOperations(
         : null;
     const result = await db.client.withSession((session) =>
       session.withTransaction(async () => {
+        if (custom && a.type !== 'preview') await assertCurrent(session);
         const opt = { session },
           writing = a.type !== 'preview';
         const replay = await receipts.findOne({ _id: requestId }, opt);
@@ -591,6 +649,72 @@ export async function bookingOperations(
         const job = booking
           ? must(await c.editingJobs.findOne({ bookingId: booking.id }, opt))
           : null;
+        if (a.type === 'preview' && custom) {
+          const grants = customGrant(identity, 'bookings');
+          const production = customGrant(identity, 'delivery');
+          const bookingAccess = grants?.scope === 'all' && grants.details;
+          const sales = customGrant(identity, 'estimates');
+          const salesPreview =
+            sales?.scope === 'all' && sales.details && sales.structured;
+          if (!booking && !salesPreview && !(bookingAccess && grants.resources))
+            fail('Booking not found.', 404);
+          const canViewProduction =
+            job && production?.scope === 'all' && production.details;
+          const assignedOutputs = canViewProduction
+            ? await c.workAssignments.distinct(
+                'scope.eventId',
+                {
+                  'scope.kind': 'editing',
+                  'scope.projectId': job._id,
+                },
+                opt,
+              )
+            : [];
+          return {
+            status:
+              !booking && !grants?.convert ? 'Accepted quotation' : status,
+            fingerprint: grants?.convert ? fingerprint : '',
+            number: q.number,
+            title: q.title,
+            bookingId: booking?.id,
+            ready: !!grants?.convert && status === 'Ready for confirmation',
+            events: (bookingAccess ? (booking?.events ?? events) : []).map(
+              ({ id, name, date, start, end, venue, completed }) => ({
+                id,
+                name,
+                date,
+                start,
+                end,
+                venue,
+                completed,
+              }),
+            ),
+            ...(bookingAccess &&
+              grants.resources && {
+                equipment,
+                inventory: assetsList.map(({ _id, name, variant }) => ({
+                  id: _id,
+                  label: [name, variant].filter(Boolean).join(' · '),
+                })),
+              }),
+            ...(canViewProduction && {
+              outputs: job.outputs.map((output) => ({
+                id: output.id,
+                name: output.name,
+                due: output.due,
+                anchor: output.workflow?.source.deadline?.anchor,
+                work: output.workflow && {
+                  current: output.workflow.current,
+                  stages: output.workflow.stages,
+                  trigger: output.workflow.trigger,
+                },
+                assigned:
+                  assignedOutputs.includes(output.id) ||
+                  output.batches.length > 0,
+              })),
+            }),
+          };
+        }
         if (a.type === 'preview') {
           const costs =
             (await c.estimateCostPlans.findOne({ _id: key }, opt))?.rows ?? [];
@@ -711,7 +835,12 @@ export async function bookingOperations(
           post(
             d,
             [],
-            { requestId, client: client.id, revision: ws.revision, operation },
+            {
+              requestId,
+              client: client.id,
+              revision: ws.revision,
+              operation,
+            },
             actor.email,
             true,
           );
@@ -1064,6 +1193,8 @@ export async function bookingOperations(
             } else {
               const m = b.milestones.find((x) => x.id === a.item);
               if (m && a.type === 'trigger') {
+                if (custom)
+                  fail('Payment triggers require financial access.', 403);
                 if (
                   !['approval', 'selections', 'dependency'].includes(
                     m.rule!.anchor,
@@ -1159,7 +1290,10 @@ export async function bookingOperations(
         if (before)
           booking!.activity.push(a.type + ' · ' + actor.email + ' · ' + today);
         await claimNewDocuments(c, session, beforeDocuments, d);
-        await ops.replaceOne({ _id: quoteId }, state, { ...opt, upsert: true });
+        await ops.replaceOne({ _id: quoteId }, state, {
+          ...opt,
+          upsert: true,
+        });
         await c.workspaceData.updateOne(
           { _id: 'studio' },
           { $set: { data: d } },

@@ -9,6 +9,8 @@ import type { Assignment } from './assignments.js';
 import type { Booking, Delivery, StudioData } from './workspaceModel.js';
 import { WorkspaceError, blankWorkspace } from './workspaceCommands.js';
 import { hasPermission } from './permissions.js';
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
 
 export const editingProjection = {
   'data.bookings.id': 1,
@@ -933,14 +935,73 @@ async function update(
   }
 }
 
+function canManageEditing(actor: Parameters<typeof customGrant>[0]) {
+  const grant = customGrant(actor, 'delivery');
+  return grant?.scope === 'all' && grant.details === true;
+}
+
+function mayPerformEditing(
+  actor: Parameters<typeof customGrant>[0] & { memberId?: string },
+  op: Op,
+) {
+  const grant = customGrant(actor, 'delivery');
+  if (grant?.scope === 'assigned')
+    return (
+      !!actor.memberId && grant.edit && ['start', 'submit'].includes(op.type)
+    );
+  if (!canManageEditing(actor) || !grant) return false;
+  switch (op.type) {
+    case 'create': {
+      const clients = customGrant(actor, 'clients');
+      return (
+        grant.create &&
+        op.amount === undefined &&
+        clients?.scope === 'all' &&
+        (!!op.clientId || clients.create)
+      );
+    }
+    case 'details':
+    case 'add':
+    case 'update':
+    case 'file':
+      return grant.plan;
+    case 'state':
+      return op.state === 'Cancelled' ? grant.cancel : grant.plan;
+    case 'assign':
+    case 'replace':
+    case 'release':
+      return grant.allocate;
+    case 'accept':
+    case 'return':
+    case 'review':
+    case 'approve':
+      return grant.approve;
+    case 'revise':
+      return (
+        grant.approve &&
+        grant.allocate &&
+        op.charge === undefined &&
+        op.agreement === undefined
+      );
+    case 'deliver':
+      return grant.deliver && (!op.approval || grant.approve);
+    default:
+      return false;
+  }
+}
+
 export function editingRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
   router.use((_req, res, next) => {
     const actor = res.locals.workspaceActor;
     res.set('Cache-Control', 'no-store');
     if (
-      !hasPermission(actor.role, 'delivery.read') ||
-      (actor.role === 'editor' && !actor.memberId)
+      actor.role === 'custom'
+        ? !canManageEditing(actor) &&
+          (customGrant(actor, 'delivery')?.scope !== 'assigned' ||
+            !actor.memberId)
+        : !hasPermission(actor.role, 'delivery.read') ||
+          (actor.role === 'editor' && !actor.memberId)
     )
       fail('Editing access required.', 403);
     next();
@@ -952,10 +1013,15 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
     if (!parsed.success)
       return fail('Check required fields, quantities, dates and HTTPS links.');
     const { requestId, operation: op } = parsed.data;
-    const { role, memberId, email: actor } = res.locals.workspaceActor;
-    const editor = role === 'editor' ? memberId : undefined;
+    const identity = res.locals.workspaceActor;
+    const { role, memberId, email: actor } = identity;
+    const custom = role === 'custom';
+    const scopedEditor = custom && !canManageEditing(identity);
+    const editor = role === 'editor' || scopedEditor ? memberId : undefined;
     if (
-      !hasPermission(role, 'delivery.write') ||
+      (custom
+        ? !mayPerformEditing(identity, op)
+        : !hasPermission(role, 'delivery.write')) ||
       (editor && !['start', 'submit'].includes(op.type))
     )
       fail('Scheduling permission required.', 403);
@@ -964,11 +1030,27 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
       .digest('hex');
     const result = await client.withSession((session) =>
       session.withTransaction(async () => {
+        if (custom) {
+          const affirmed = await verifyCustomWrite(
+            c,
+            session,
+            res.locals as Parameters<typeof verifyCustomWrite>[2],
+          );
+          if (
+            !mayPerformEditing(affirmed, op) ||
+            canManageEditing(affirmed) !== canManageEditing(identity)
+          )
+            fail('Editing permission changed.', 403);
+        }
         const w = await c.workspaceData.findOneAndUpdate(
           { _id: 'studio' },
           {
             $inc: { scheduleRevision: 1 },
-            $setOnInsert: { data: blankWorkspace(), revision: 0, replays: [] },
+            $setOnInsert: {
+              data: blankWorkspace(),
+              revision: 0,
+              replays: [],
+            },
           },
           { session, upsert: true, returnDocument: 'after' },
         );
@@ -976,12 +1058,17 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
         if (
           editor &&
           (!('task' in op) ||
+            !('output' in op) ||
             !(await c.workAssignments.findOne(
               {
                 _id: op.task,
                 memberId: editor,
                 'scope.projectId': op.id,
                 'scope.kind': 'editing',
+                ...(custom && {
+                  'scope.eventId': op.output,
+                  status: { $in: ['Confirmed', 'In progress', 'Submitted'] },
+                }),
               },
               { session },
             )))
@@ -1138,7 +1225,11 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
   });
 
   router.get('/workload/:memberId', async (req, res) => {
-    if (!['manager', 'owner'].includes(res.locals.workspaceActor.role))
+    const actor = res.locals.workspaceActor;
+    if (
+      !['manager', 'owner'].includes(actor.role) &&
+      !(canManageEditing(actor) && customGrant(actor, 'delivery')?.allocate)
+    )
       return fail('Scheduling permission required.', 403);
     const tasks = await c.workAssignments
       .find(
@@ -1156,8 +1247,13 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
     });
   });
   router.get(['/', '/:id'], async (req, res) => {
-    const { role, memberId } = res.locals.workspaceActor;
-    const editor = role === 'editor' ? memberId : undefined;
+    const actor = res.locals.workspaceActor;
+    const { role, memberId } = actor;
+    const custom = role === 'custom';
+    const scopedEditor = custom && !canManageEditing(actor);
+    const editor = role === 'editor' || scopedEditor ? memberId : undefined;
+    if (custom && req.params.id === 'calendar')
+      return fail('This schedule is unavailable.', 403);
     const month = req.query.month;
     if (
       req.params.id === 'calendar' &&
@@ -1184,6 +1280,9 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
             'scope.kind': 'editing',
             ...(single && { 'scope.projectId': req.params.id }),
             ...(editor && { memberId: editor }),
+            ...(scopedEditor && {
+              status: { $in: ['Confirmed', 'In progress', 'Submitted'] },
+            }),
           },
           { projection: { history: 0 } },
         )
@@ -1201,6 +1300,37 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
     const all = jobsFor(data, stored)
       .filter((j) => !single || j._id === req.params.id)
       .map((j) => describe(j, data, grouped.get(j._id) || [], editor, names))
+      .map((job) =>
+        custom
+          ? {
+              ...job,
+              amount: undefined,
+              history: (job.history ?? []).filter(
+                (entry) => entry.charge === undefined,
+              ),
+              tasks: job.tasks.map((task) => ({
+                _id: task._id,
+                revision: task.revision,
+                scope: task.scope,
+                project: task.project,
+                role: task.role,
+                responsibilities: task.responsibilities,
+                leadMinutes: task.leadMinutes,
+                history: [],
+                intervals: [],
+                notes: '',
+                memberId: task.memberId,
+                memberName: task.memberName,
+                status: task.status,
+                editing: task.editing,
+              })),
+              outputs: job.outputs.map((output) => ({
+                ...output,
+                workflow: undefined,
+              })),
+            }
+          : job,
+      )
       .filter((j) => !editor || (j.tasks.length && j.state !== 'Cancelled'));
     if (req.params.id === 'calendar' && !editor) {
       const deadlines = all
@@ -1264,10 +1394,11 @@ export function editingRoutes(c: StudioCollections, client: MongoClient) {
         ...(b && {
           booking: {
             status: b.status,
-            ...(b.acceptedOn && {
-              estimateId: b.estimateId,
-              version: b.version,
-            }),
+            ...(!custom &&
+              b.acceptedOn && {
+                estimateId: b.estimateId,
+                version: b.version,
+              }),
           },
         }),
       });

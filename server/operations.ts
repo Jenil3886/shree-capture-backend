@@ -1,7 +1,9 @@
+import type { ClientSession, MongoClient } from 'mongodb';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { StudioCollections } from './database.js';
 import { hasPermission } from './permissions.js';
+import { customGrant } from './iamRecords.js';
 import { blankWorkspace, WorkspaceError } from './workspaceCommands.js';
 import {
   allShoots,
@@ -92,10 +94,11 @@ export function overview(data: StudioData, day: string) {
       .map(({ id, number }) => ({ id, number })),
   };
 }
-export function operationsRoutes(c: StudioCollections) {
+export function operationsRoutes(c: StudioCollections, client: MongoClient) {
   const router = Router();
   router.get('/:module', async (req, res) => {
-    const role = res.locals.workspaceActor.role;
+    const actor = res.locals.workspaceActor;
+    const { role } = actor;
     const module = req.params.module;
     const permissions: Record<string, string[]> = {
       calendar: ['calendar', 'bookings', 'clients', 'finance'],
@@ -105,10 +108,28 @@ export function operationsRoutes(c: StudioCollections) {
       inventory: [],
       projects: ['assignments', 'clients', 'bookings'],
     };
+    const custom = role === 'custom';
+    const scopedGrant = customGrant(actor, module);
+    const scopedAssignments =
+      custom &&
+      ['projects', 'assignments'].includes(module) &&
+      customGrant(actor, 'assignments')?.scope === 'all' &&
+      customGrant(actor, 'assignments')?.details;
+    const scopedDelivery =
+      custom &&
+      module === 'delivery' &&
+      scopedGrant?.scope === 'all' &&
+      scopedGrant.details;
     if (
-      !Object.hasOwn(permissions, module) ||
-      !permissions[module].every((k) => hasPermission(role, k + '.read')) ||
-      (module === 'inventory' && role !== 'owner')
+      custom
+        ? !scopedAssignments &&
+          !scopedDelivery &&
+          (!['calendar', 'dashboard'].includes(module) ||
+            !['assigned', 'all'].includes(scopedGrant?.scope ?? '') ||
+            !actor.memberId)
+        : !Object.hasOwn(permissions, module) ||
+          !permissions[module].every((k) => hasPermission(role, k + '.read')) ||
+          (module === 'inventory' && role !== 'owner')
     )
       throw new WorkspaceError(403, 'Access denied.');
     const parsed = z
@@ -134,10 +155,13 @@ export function operationsRoutes(c: StudioCollections) {
     const { month, id } = parsed.data;
     if (module === 'calendar' && !!month === !!id)
       throw new WorkspaceError(400, 'Choose a month or a shoot.');
-    const read = async (projection: Record<string, number>) => {
+    const read = async (
+      projection: Record<string, number>,
+      session?: ClientSession,
+    ) => {
       const row = await c.workspaceData.findOne(
         { _id: 'studio' },
-        { projection: { revision: 1, ...projection } },
+        { projection: { revision: 1, ...projection }, session },
       );
       return {
         data: row?.data ?? blankWorkspace(),
@@ -145,6 +169,177 @@ export function operationsRoutes(c: StudioCollections) {
       };
     };
     res.set('Cache-Control', 'no-store');
+    if (custom && !scopedAssignments && !scopedDelivery) {
+      const dashboard = module === 'dashboard';
+      if (dashboard && Object.keys(req.query).length)
+        throw new WorkspaceError(400, 'This overview does not accept filters.');
+      const canRelease =
+        !dashboard &&
+        !!id &&
+        scopedGrant?.scope === 'all' &&
+        scopedGrant.release;
+      const canCreate =
+        !dashboard &&
+        scopedGrant?.scope === 'all' &&
+        scopedGrant.create &&
+        customGrant(actor, 'clients')?.scope === 'all';
+      const calendarFields = eventFields + (dashboard ? '' : ' venue coverage');
+      const { data, revision, assignments } = await client.withSession(
+        (session) =>
+          session.withTransaction(
+            async () => {
+              const snapshot = await read(
+                {
+                  ...fields(
+                    'shoots',
+                    calendarFields + (canRelease ? ' crew' : ''),
+                  ),
+                  ...(canRelease ? team : {}),
+                  ...(canCreate ? fields('clients', 'id') : {}),
+                  ...fields('bookings', 'id status'),
+                  ...fields('bookings.events', calendarFields),
+                },
+                session,
+              );
+              const assignments =
+                scopedGrant?.scope === 'assigned'
+                  ? await c.workAssignments
+                      .find(
+                        {
+                          memberId: actor.memberId,
+                          'scope.kind': { $in: ['booking', 'shoot'] },
+                          status: {
+                            $in: [
+                              'Confirmed',
+                              'In progress',
+                              'Submitted',
+                              'Completed',
+                            ],
+                          },
+                        },
+                        {
+                          session,
+                          projection: { scope: 1, 'intervals.eventId': 1 },
+                        },
+                      )
+                      .toArray()
+                  : [];
+              return { ...snapshot, assignments };
+            },
+            { readConcern: { level: 'snapshot' } },
+          ),
+      );
+      const today = new Date().toLocaleDateString('en-CA', {
+        timeZone: 'Asia/Kolkata',
+      });
+      const key = (kind: string, project: string, event: string) =>
+        JSON.stringify([kind, project, event]);
+      const authorized = new Set(
+        assignments.flatMap(({ scope, intervals }) =>
+          scope.kind === 'shoot'
+            ? [key('shoot', scope.projectId, scope.projectId)]
+            : (scope.eventId
+                ? [scope.eventId]
+                : (intervals ?? []).map((interval) => interval.eventId)
+              ).map((event) => key('booking', scope.projectId, event)),
+        ),
+      );
+      const show = (e: Shoot, kind: string, project: string) =>
+        (scopedGrant?.scope === 'all' ||
+          authorized.has(key(kind, project, e.id))) &&
+        (dashboard
+          ? !!e.date && e.date >= today
+          : id
+            ? e.id === id
+            : !!e.date &&
+              e.date.slice(0, 7) <= month! &&
+              (e.endDate || e.date).slice(0, 7) >= month!);
+      const safeEvent = (event: Shoot) => ({
+        ...event,
+        coverage: event.coverage ?? [],
+        crew: [],
+        clientId: '',
+      });
+      const shoots = data.shoots
+        .filter((e) => show(e, 'shoot', e.id))
+        .map((event) => ({
+          ...safeEvent(event),
+          ...(canRelease && { crew: event.crew ?? [] }),
+        }));
+      const bookings = data.bookings.flatMap((b) => {
+        if (b.status === 'Cancelled') return [];
+        const events = b.events
+          .filter((e) => show(e, 'booking', b.id))
+          .map(safeEvent);
+        return events.length
+          ? [{ id: b.id, status: b.status, events, milestones: [] }]
+          : [];
+      });
+      if (dashboard) {
+        const upcoming = [
+          ...shoots,
+          ...bookings.flatMap((booking) => booking.events),
+        ].sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+        const enquiry = customGrant(actor, 'enquiries');
+        const canCountFollowups =
+          scopedGrant?.scope === 'all' &&
+          enquiry?.scope === 'all' &&
+          enquiry.details;
+        const due = canCountFollowups
+          ? await read({
+              ...fields('leads', 'followup estimateId'),
+              ...fields('quotes', 'id bookingId'),
+            })
+          : undefined;
+        const booked = new Set(
+          due?.data.quotes
+            ?.filter((quote) => quote.bookingId)
+            .map((quote) => quote.id),
+        );
+        const followups = due?.data.leads?.filter(
+          (lead) =>
+            lead.followup &&
+            lead.followup <= today &&
+            !booked.has(lead.estimateId ?? ''),
+        ).length;
+        res.json({
+          revision,
+          data: {
+            shoots: upcoming.slice(0, 3).map(({ id, name, date, start }) => ({
+              id,
+              name,
+              date,
+              start,
+            })),
+            metrics: {
+              shoots: upcoming.length,
+              ...(followups !== undefined && { due: followups }),
+            },
+          },
+        });
+        return;
+      }
+      if (id && !shoots.length && !bookings.length)
+        throw new WorkspaceError(404, 'Shoot not found.');
+      res.json({
+        revision,
+        data: {
+          settings: {
+            team: canRelease
+              ? (data.settings?.team ?? []).filter((member) =>
+                  shoots.some((shoot) => shoot.crew.includes(member.name)),
+                )
+              : [],
+          },
+          ...(canCreate && { hasClients: !!data.clients?.length }),
+          shoots,
+          bookings,
+          clients: [],
+          conflicts: [],
+        },
+      });
+      return;
+    }
     if (module === 'inventory') {
       const { data, revision } = await read({ 'data.settings': 1 });
       res.json({ revision, data: { settings: data.settings } });
@@ -173,6 +368,8 @@ export function operationsRoutes(c: StudioCollections) {
     }
     if (module === 'delivery') {
       const { booking } = parsed.data;
+      const clientAccess =
+        !custom || customGrant(actor, 'clients')?.scope === 'all';
       const [row] = await c.workspaceData
         .aggregate([
           { $match: { _id: 'studio' } },
@@ -192,15 +389,16 @@ export function operationsRoutes(c: StudioCollections) {
                     },
                   }
                 : { $literal: [] },
-              linked: booking
-                ? {
-                    $filter: {
-                      input: '$data.bookings',
-                      as: 'b',
-                      cond: { $eq: ['$$b.id', booking] },
-                    },
-                  }
-                : { $literal: [] },
+              linked:
+                booking && !custom
+                  ? {
+                      $filter: {
+                        input: '$data.bookings',
+                        as: 'b',
+                        cond: { $eq: ['$$b.id', booking] },
+                      },
+                    }
+                  : { $literal: [] },
             },
           },
           {
@@ -220,8 +418,8 @@ export function operationsRoutes(c: StudioCollections) {
         revision: row?.revision ?? 0,
         data: {
           settings: { team: row?.data?.settings?.team ?? [] },
-          hasClients: row?.hasClients ?? false,
-          clients: row?.selected ?? [],
+          hasClients: clientAccess && (row?.hasClients ?? false),
+          clients: clientAccess ? (row?.selected ?? []) : [],
           bookings: row?.linked ?? [],
         },
       });
@@ -339,11 +537,12 @@ export function operationsRoutes(c: StudioCollections) {
       const selected = options.find((p) => p.id === id);
       if (module === 'projects') {
         const { page, q, active } = parsed.data;
-        const editing = active
-          ? []
-          : await c.editingJobs
-              .find({}, { projection: { name: 1, ref: 1 } })
-              .toArray();
+        const editing =
+          active || custom
+            ? []
+            : await c.editingJobs
+                .find({}, { projection: { name: 1, ref: 1 } })
+                .toArray();
         const matches = [
           ...options,
           ...editing.map((j) => ({ id: j._id, title: j.name + ' · ' + j.ref })),
@@ -368,7 +567,7 @@ export function operationsRoutes(c: StudioCollections) {
         return events.length ? [{ id: b.id, status: b.status, events }] : [];
       });
       const job =
-        id && !selected
+        !custom && id && !selected
           ? await c.editingJobs.findOne(
               { _id: id },
               { projection: { name: 1, ref: 1 } },

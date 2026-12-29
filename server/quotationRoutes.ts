@@ -1,3 +1,6 @@
+import { customGrant } from './iamRecords.js';
+import { verifyCustomWrite } from './iamRoles.js';
+import type { ClientSession } from 'mongodb';
 import { requestFailure } from './serviceLog.js';
 import { pdfAttachment } from './documentNames.js';
 import express, {
@@ -78,12 +81,68 @@ const file = (
 export function staffQuotationRoutes(
   service: QuotationService,
   runtime: QuotationRuntime,
+  collections: StudioCollections,
 ) {
   const router = Router();
-  const actor = (res: Response) => res.locals.workspaceActor as Actor;
+  const actor = (res: Response) =>
+    (res.locals.quotationActor ?? res.locals.workspaceActor) as Actor;
+  function grants(identity: Parameters<typeof customGrant>[0]) {
+    const estimates = customGrant(identity, 'estimates');
+    return estimates?.scope === 'all' &&
+      estimates.details &&
+      estimates.structured &&
+      customGrant(identity, 'clients')?.scope === 'all'
+      ? estimates
+      : undefined;
+  }
   router.use(setPrivate);
-  router.use((_req, res, next) => {
-    if (!['owner', 'manager'].includes(actor(res)?.role))
+  router.use((req, res, next) => {
+    const identity = res.locals.workspaceActor;
+    if (identity?.role === 'custom') {
+      const available = grants(identity);
+      if (req.method === 'POST' && /^\/operations\/?$/.test(req.path)) {
+        next();
+        return;
+      }
+      const path = req.path.replace(/\/$/, '');
+      if (
+        req.method === 'GET' &&
+        /^\/[a-f0-9-]{36}\/\d+\/pdf$/i.test(path) &&
+        customGrant(identity, 'documents')?.download
+      ) {
+        next();
+        return;
+      }
+      const read =
+        req.method === 'GET' &&
+        (path === '/status' || /^\/[a-f0-9-]{36}$/i.test(path));
+      const action =
+        req.method === 'POST'
+          ? path === '/issue' || path === '/preview'
+            ? 'issue'
+            : path === '/share'
+              ? 'share'
+              : undefined
+          : undefined;
+      if (available && (read || (action && available[action]))) {
+        res.locals.quotationActor = {
+          role: 'custom',
+          email: identity.email,
+          authorize: async (session: ClientSession) => {
+            const current = await verifyCustomWrite(
+              collections,
+              session,
+              res.locals as Parameters<typeof verifyCustomWrite>[2],
+            );
+            if (!action || !grants(current)?.[action])
+              throw new WorkspaceError(403, 'Quotation permission changed.');
+          },
+        } satisfies Actor;
+        next();
+        return;
+      }
+    }
+    if (!['owner', 'manager'].includes(identity?.role))
       throw new WorkspaceError(403, 'Studio quotation access is required.');
     next();
   });
@@ -166,7 +225,13 @@ export function staffQuotationRoutes(
       quoteId: req.params.id,
       version: Number(req.params.version),
     });
-    file(res, await service.archive(actor(res), data.quoteId, data.version));
+    const identity = res.locals.workspaceActor;
+    file(
+      res,
+      identity.role === 'custom'
+        ? await service.archiveForRole(identity, data.quoteId, data.version)
+        : await service.archive(actor(res), data.quoteId, data.version),
+    );
   });
   router.get('/:id', async (req, res) =>
     res.json(await service.detail(actor(res), parse(z.uuid(), req.params.id))),

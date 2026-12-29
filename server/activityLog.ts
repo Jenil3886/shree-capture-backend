@@ -57,6 +57,22 @@ const labels = new Map([
   ],
   ['member.role.change', ['Member role changed', 'Role change failed']],
   [
+    'iam.definition.create',
+    ['Access definition created', 'Access definition creation failed'],
+  ],
+  [
+    'iam.definition.update',
+    ['Access definition updated', 'Access definition update failed'],
+  ],
+  [
+    'iam.definition.archive',
+    ['Access definition archived', 'Access definition archival failed'],
+  ],
+  [
+    'iam.role.assign',
+    ['Custom role assignment changed', 'Custom role assignment failed'],
+  ],
+  [
     'member.assignment.change',
     ['Editor assignment changed', 'Assignment change failed'],
   ],
@@ -94,8 +110,14 @@ export async function activityPage(
     users,
   }: Pick<StudioCollections, 'workspaceAudit' | 'users'>,
   { page, size, q, action, status, from, until }: z.infer<typeof activityQuery>,
+  self?: string,
 ) {
   const filter: AuditFilter = { category: { $ne: 'business' } };
+  if (self) {
+    // Exclude administration rows even when they reference this account.
+    filter.actor = self;
+    filter.$and = [{ $or: [{ target: self }, { target: { $exists: false } }] }];
+  }
   if (status) filter.result = status;
   if (action) filter.action = action;
   if (from || until)
@@ -105,7 +127,7 @@ export async function activityPage(
     };
   if (q) {
     const literal = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    const matches = await users
+    const matches = self ? [] : await users
       .find({ name: literal }, { projection: { _id: 1 } })
       .toArray();
     const emails = matches.map((user) => user._id);

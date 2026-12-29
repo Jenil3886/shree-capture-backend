@@ -1,4 +1,8 @@
-import { nextDocumentNumber, documentPrefix, documentSeries } from './documentNumbers.js';
+import {
+  nextDocumentNumber,
+  documentPrefix,
+  documentSeries,
+} from './documentNumbers.js';
 import { paymentTriggerSchema } from './estimatePayments.js';
 import { calculateMilestones, unique } from './structuredEstimate.js';
 import {
@@ -8,11 +12,7 @@ import {
 } from './deliverables.js';
 import { crewRequirements, crewTotal, maxPositions } from './crew.js';
 import { z } from 'zod';
-import {
-  acceptQuote,
-  issue,
-  recordPayment,
-} from './workspaceActions.js';
+import { acceptQuote, issue, recordPayment } from './workspaceActions.js';
 import {
   allShoots,
   dateLabel,
@@ -155,7 +155,10 @@ const version = z.object({
     .optional(),
   price: nonnegative,
   extras: nonnegative,
-  chargeableExtras: z.array(z.object({ label: required, value: nonnegative })).max(50).optional(),
+  chargeableExtras: z
+    .array(z.object({ label: required, value: nonnegative }))
+    .max(50)
+    .optional(),
   discount: nonnegative,
   terms: notes,
   change: notes,
@@ -379,11 +382,34 @@ function issueBill(data: StudioData, b: Booking) {
   return { id: doc.id };
 }
 
+export const delegatedLegacyCommands = [
+  'quote.save',
+  'quote.issue',
+  'quote.accept',
+  'booking.change',
+  'booking.complete',
+  'expense.create',
+  'expense.pay',
+  'shoot.create',
+  'shoot.reschedule',
+  'shoot.crew',
+] as const;
+
+export function isDelegatedLegacyCommand(type: unknown) {
+  return delegatedLegacyCommands.some((operation) => operation === type);
+}
+
 export function applyCommand(
   data: StudioData,
   command: WorkspaceCommand,
-  actor: Actor,
+  actor: Actor | { role: 'custom' },
 ): { data: StudioData; result: CommandResult } {
+  if (
+    actor.role === 'custom' &&
+    !['client.create', 'lead.create', 'lead.followup'].includes(command.type) &&
+    !isDelegatedLegacyCommand(command.type)
+  )
+    throw new WorkspaceError(403, 'This action requires additional access.');
   if (
     actor.role !== 'owner' &&
     command.type === 'payment.record' &&
@@ -452,8 +478,15 @@ export function applyCommand(
               'Estimate not found.',
             )
           : undefined;
-        if (q && command.baseVersion !== undefined && command.baseVersion !== q.versions.at(-1)?.number)
-          throw new WorkspaceError(409, 'This estimate has a newer revision. Reopen the latest revision.');
+        if (
+          q &&
+          command.baseVersion !== undefined &&
+          command.baseVersion !== q.versions.at(-1)?.number
+        )
+          throw new WorkspaceError(
+            409,
+            'This estimate has a newer revision. Reopen the latest revision.',
+          );
         if (q?.format === 'structured')
           reject('Open structured estimate authoring.');
         if (q?.bookingId) reject('An accepted estimate is locked.');
@@ -478,10 +511,22 @@ export function applyCommand(
           q?.clientId ?? lead?.clientId ?? command.clientId ?? uid();
         const c: Client = { id: clientId, ...command.client };
         const phone = phoneKey(c.phone);
-        if (!q && !lead && !command.clientId && phone &&
-          next.clients.some((other) => phoneKey(other.phone) === phone))
-          reject('This mobile number belongs to an existing client. Select that client.');
-        if ((command.version.chargeableExtras ?? []).reduce((total, row) => total + toPaise(row.value), 0) > toPaise(command.version.extras))
+        if (
+          !q &&
+          !lead &&
+          !command.clientId &&
+          phone &&
+          next.clients.some((other) => phoneKey(other.phone) === phone)
+        )
+          reject(
+            'This mobile number belongs to an existing client. Select that client.',
+          );
+        if (
+          (command.version.chargeableExtras ?? []).reduce(
+            (total, row) => total + toPaise(row.value),
+            0,
+          ) > toPaise(command.version.extras)
+        )
           reject('Chargeable services exceed the saved extras total.');
         if (q || lead || command.clientId) clientFor(next, clientId);
         next.clients = [...next.clients.filter((x) => x.id !== clientId), c];
@@ -554,7 +599,11 @@ export function applyCommand(
           quote.accepted = version.number;
           return { id: quote.id };
         }
-        if ((issued.separateBookingConfirmation || quote.accepted !== undefined) && quote.accepted !== version.number)
+        if (
+          (issued.separateBookingConfirmation ||
+            quote.accepted !== undefined) &&
+          quote.accepted !== version.number
+        )
           reject('Record client acceptance for this revision first.');
         issued.events.forEach(timingCheck);
         const accepted = acceptQuote(
@@ -592,11 +641,25 @@ export function applyCommand(
         const terms = v.paymentTerms ?? [];
         if (total > 0 && !terms.length)
           reject('Add payment milestones to a new revision before issuing.');
-        unique(terms.map((term) => term.id), 'payment milestones');
-        if (terms.some((term) => !term.paymentTrigger || (term.mode === 'remaining' ? term.value !== 0 : !term.value)))
-          reject('Choose a trigger and a positive value for each payment milestone.');
-        if (terms.length && terms.every((term) => term.mode === 'percentage') &&
-          terms.reduce((sum, term) => sum + term.value, 0) !== 10000)
+        unique(
+          terms.map((term) => term.id),
+          'payment milestones',
+        );
+        if (
+          terms.some(
+            (term) =>
+              !term.paymentTrigger ||
+              (term.mode === 'remaining' ? term.value !== 0 : !term.value),
+          )
+        )
+          reject(
+            'Choose a trigger and a positive value for each payment milestone.',
+          );
+        if (
+          terms.length &&
+          terms.every((term) => term.mode === 'percentage') &&
+          terms.reduce((sum, term) => sum + term.value, 0) !== 10000
+        )
           reject('Percentage payment milestones must total 100%.');
         const amounts = calculateMilestones(toPaise(total), terms);
         const paymentSchedule = terms.map((term, index) => ({
@@ -614,9 +677,13 @@ export function applyCommand(
               return date.toISOString().slice(0, 10);
             })()
           : undefined;
-        quote.number ||= next.documents.find((doc) =>
-          doc.kind === 'Estimate / Quotation' && doc.estimateId === quote.id && doc.number
-        )?.number || nextDocumentNumber(next, 'Estimate / Quotation');
+        quote.number ||=
+          next.documents.find(
+            (doc) =>
+              doc.kind === 'Estimate / Quotation' &&
+              doc.estimateId === quote.id &&
+              doc.number,
+          )?.number || nextDocumentNumber(next, 'Estimate / Quotation');
         const doc = issue(
           next,
           {
@@ -628,7 +695,9 @@ export function applyCommand(
             deliverables: v.deliverables,
             total,
             paymentSchedule,
-            ...(command.separateBookingConfirmation && { separateBookingConfirmation: true as const }),
+            ...(command.separateBookingConfirmation && {
+              separateBookingConfirmation: true as const,
+            }),
             received: 0,
             ...(validUntil && { validUntil }),
             rows: [
@@ -636,7 +705,13 @@ export function applyCommand(
               ...(v.chargeableExtras ?? []),
               {
                 label: 'Extras',
-                value: (toPaise(v.extras) - (v.chargeableExtras ?? []).reduce((sum, row) => sum + toPaise(row.value), 0)) / 100,
+                value:
+                  (toPaise(v.extras) -
+                    (v.chargeableExtras ?? []).reduce(
+                      (sum, row) => sum + toPaise(row.value),
+                      0,
+                    )) /
+                  100,
               },
               ...(v.discount > 0
                 ? [{ label: 'Discount', value: -v.discount }]
@@ -857,18 +932,35 @@ export function applyCommand(
           reject('Amount exceeds the vendor balance.');
         const voucher = issue(next, {
           kind: 'Expense Voucher',
-          client: { id: expense.id, name: expense.vendor, phone: '', address: '', couple: '' },
+          client: {
+            id: expense.id,
+            name: expense.vendor,
+            phone: '',
+            address: '',
+            couple: '',
+          },
           bookingId: expense.bookingId || undefined,
           jobId: expense.jobId,
           date: command.date,
           total: expense.total,
-          received: (toPaise(expensesPaid(expense)) + toPaise(command.amount)) / 100,
+          received:
+            (toPaise(expensesPaid(expense)) + toPaise(command.amount)) / 100,
           events: [],
           deliverables: [],
-          rows: [{ label: expense.category, value: command.amount, date: command.date }],
+          rows: [
+            {
+              label: expense.category,
+              value: command.amount,
+              date: command.date,
+            },
+          ],
           note: expense.reference || '',
         });
-        expense.transactions.push({ date: command.date, amount: command.amount, voucherId: voucher.id });
+        expense.transactions.push({
+          date: command.date,
+          amount: command.amount,
+          voucherId: voucher.id,
+        });
         next.documents.push(voucher);
         return { id: expense.id };
       }
@@ -876,13 +968,27 @@ export function applyCommand(
         return issueBill(next, bookingFor(next, command.id));
       case 'settings.save': {
         const series = ['estimate', 'booking', 'receipt', 'invoice'] as const;
-        const prefixes = series.map((key) => documentPrefix(key, command.settings).toUpperCase());
-        if (series.some((key) => documentPrefix(key, command.settings) !== documentPrefix(key, next.settings)) && (
-          new Set(prefixes).size !== prefixes.length ||
-          prefixes.some((prefix) => !/^[A-Z][A-Z _.-]{0,23}$/.test(prefix)) ||
-          Object.entries(documentSeries).some(([key, prefix]) => !series.some((configured) => configured === key) && prefixes.includes(prefix)) ||
-          prefixes.includes('TM-')
-        )) reject('Document prefixes must be distinct and use letters, spaces, dots, underscores or hyphens.');
+        const prefixes = series.map((key) =>
+          documentPrefix(key, command.settings).toUpperCase(),
+        );
+        if (
+          series.some(
+            (key) =>
+              documentPrefix(key, command.settings) !==
+              documentPrefix(key, next.settings),
+          ) &&
+          (new Set(prefixes).size !== prefixes.length ||
+            prefixes.some((prefix) => !/^[A-Z][A-Z _.-]{0,23}$/.test(prefix)) ||
+            Object.entries(documentSeries).some(
+              ([key, prefix]) =>
+                !series.some((configured) => configured === key) &&
+                prefixes.includes(prefix),
+            ) ||
+            prefixes.includes('TM-'))
+        )
+          reject(
+            'Document prefixes must be distinct and use letters, spaces, dots, underscores or hyphens.',
+          );
 
         for (const list of [command.settings.team, command.settings.packages]) {
           if (

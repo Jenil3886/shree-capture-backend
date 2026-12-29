@@ -3617,3 +3617,217 @@ test(
     );
   },
 );
+
+test(
+  'delegated detailed proposal and conversion use native authorization and immutable artifacts',
+  {
+    skip: !mongo || !studio || !executable,
+  },
+  async (t) => {
+    const f = await local(t);
+    const memberId = uid(),
+      roleId = uid();
+    const email = 'sales-delegate@example.test';
+    const owner = (await f.c.users.findOne({ _id: 'owner@example.test' }))!;
+    await f.c.teamMembers.insertOne({
+      _id: memberId,
+      name: 'Sales delegate',
+      type: 'Internal',
+      phone: '',
+      email,
+      joined: '',
+      roles: [],
+      skills: [],
+      notes: '',
+      unavailable: [],
+      active: true,
+      revision: 1,
+    });
+    await f.c.accessRoles.insertOne({
+      _id: roleId,
+      name: 'Sales delegate',
+      description: '',
+      kind: 'role',
+      archived: false,
+      revision: 1,
+      grants: {
+        clients: { scope: 'all', export: false, create: true },
+        estimates: {
+          scope: 'all',
+          export: false,
+          details: true,
+          structured: true,
+          create: true,
+          revise: true,
+          issue: true,
+          share: true,
+        },
+        bookings: {
+          scope: 'all',
+          export: false,
+          details: true,
+          convert: true,
+          cancel: true,
+        },
+        delivery: { scope: 'all', export: false, details: true, plan: true },
+        documents: { scope: 'all', export: false, download: true },
+      },
+    });
+    await f.c.users.insertOne({
+      _id: email,
+      emailNormalized: email,
+      memberId,
+      accessRoleId: roleId,
+      role: 'custom',
+      status: 'active',
+      passwordHash: owner.passwordHash,
+      revision: 1,
+      createdAt: new Date(),
+    });
+    async function delegated(path: string, body?: object, status = 200) {
+      const response = await f.call(path, body, 'sales-delegate');
+      assert.equal(response.status, status, await response.clone().text());
+      return response.json();
+    }
+    const estimate = portrait();
+    estimate.milestones[0].due.anchor = 'delivery';
+    const saved = await delegated('structured-estimates/versions', {
+      client,
+      estimate,
+      revision: 0,
+      requestId: uid(),
+    });
+    const quoteId = saved.id as string;
+    const version = await delegated(
+      'structured-estimates/versions/' + quoteId + '/1',
+    );
+    assert.equal(version.quoteId, quoteId);
+    const revised = await delegated('structured-estimates/versions', {
+      id: quoteId,
+      client,
+      revision: 1,
+      requestId: uid(),
+      estimate: { ...estimate, change: 'Reviewed delivery' },
+    });
+    assert.equal(revised.version, 2);
+    await delegated(
+      'structured-estimates/costs/' + quoteId + '/2',
+      undefined,
+      403,
+    );
+
+    await f.staff('settings', {
+      revision: 0,
+      value: { ...config, managerIssue: true },
+    });
+    const input = { ...quotationInput(quoteId, 2), supersede: false };
+    await delegated('quotations/preview', input);
+    await delegated('quotations/issue', input);
+    await f.waitArtifact(quoteId + ':2');
+    const archive = await f.c.quoteArtifacts.findOne({ _id: quoteId + ':2' });
+    assert.equal(archive?.state, 'ready');
+    const downloaded = await f.call(
+      'quotations/' + quoteId + '/2/pdf',
+      undefined,
+      'sales-delegate',
+    );
+    assert.equal(downloaded.status, 200);
+    assert.equal(downloaded.headers.get('content-type'), 'application/pdf');
+    assert.equal(
+      checksum(Buffer.from(await downloaded.arrayBuffer())),
+      archive?.checksum,
+    );
+    const share = await delegated('quotations/share', {
+      quoteId,
+      version: 2,
+      readOnly: false,
+    });
+    assert.equal(new URL(share.url).pathname, '/quotation');
+    const issue = (await f.staff(quoteId)).issues[0];
+    const evidence = {
+      quoteId,
+      version: 2,
+      requestId: uid(),
+      identity: client.name,
+      method: 'in-person',
+      acceptedAt: '2026-12-17T10:00:00Z',
+      reason: 'Fixture verified consent',
+      reference: 'Offline evidence',
+      checksum: issue.checksum,
+    };
+    await delegated('quotations/offline', evidence, 403);
+    await f.staff('offline', evidence);
+    const act = (action: object, status = 200) =>
+      delegated(
+        'quotations/operations',
+        { quoteId, version: 2, requestId: uid(), action },
+        status,
+      );
+    const approval = {
+      type: 'approve',
+      required: 0,
+      reason: 'Advance is due on delivery',
+    };
+    await act(approval, 403);
+    await f.staff('operations', {
+      quoteId,
+      version: 2,
+      requestId: uid(),
+      action: approval,
+    });
+    const preview = await act({ type: 'preview' });
+    assert.equal(preview.ready, true);
+    for (const field of [
+      'actual',
+      'advances',
+      'inventory',
+      'availableCrew',
+      'supplierDue',
+    ])
+      assert.equal(preview[field], undefined);
+    const confirmation = {
+      type: 'confirm',
+      fingerprint: preview.fingerprint,
+      reviewed: true,
+      advanceException: '',
+      resourceException: '',
+    };
+    await act({ ...confirmation, advanceException: 'Override' }, 403);
+    const confirmed = await act(confirmation);
+    assert.equal(typeof confirmed.bookingId, 'string');
+    const booking = await delegated('sales/bookings/' + confirmed.bookingId);
+    assert.equal(booking.data.bookings[0].status, 'Confirmed');
+    assert.equal(booking.data.bookings[0].total, undefined);
+    const operations = await act({ type: 'preview' });
+    const output = operations.outputs[0];
+    assert.ok(output.work.stages.length);
+    await act({ type: 'stage', item: output.id, stage: output.work.stages[0] });
+    assert.equal(
+      (await act({ type: 'preview' })).outputs[0].work.current,
+      output.work.stages[0],
+    );
+    const fullView = await f.staff('operations', {
+      quoteId,
+      version: 2,
+      requestId: uid(),
+      action: { type: 'preview' },
+    });
+    await act(
+      {
+        type: 'trigger',
+        item: fullView.milestones[0].id,
+        date: '2026-12-19',
+        reason: 'Payment trigger denied',
+      },
+      403,
+    );
+    await act({ type: 'reserve' }, 403);
+    await act({ type: 'cancel', reason: 'Fixture client cancelled' });
+    const cancelled = await delegated('sales/bookings/' + confirmed.bookingId);
+    assert.equal(cancelled.data.bookings[0].status, 'Cancelled');
+    const finalArchive = await f.c.quoteArtifacts.findOne({
+      _id: quoteId + ':2',
+    });
+    assert.equal(finalArchive?.checksum, archive?.checksum);
+  },
+);

@@ -70,6 +70,7 @@ export function workspaceAccessRoutes(
     workspaceSessions: sessions,
     workspaceAccessLinks: links,
     workspaceAccessLocks: locks,
+    accessRoles,
     workspaceInvitations: invitations,
     workspaceAudit,
     teamMembers,
@@ -105,7 +106,7 @@ export function workspaceAccessRoutes(
     status: 'pending',
     $or: [
       {
-        role: { $in: ['manager', 'editor', 'portfolio-editor'] },
+        role: { $in: ['manager', 'editor', 'portfolio-editor', 'custom'] },
         bootstrap: { $ne: true },
       },
       { role: 'owner', bootstrap: true },
@@ -222,6 +223,20 @@ export function workspaceAccessRoutes(
               ))
             )
               return false;
+            if (
+              invitation.role === 'custom' &&
+              (!invitation.memberId ||
+                !invitation.accessRoleId ||
+                !(await accessRoles.findOne(
+                  {
+                    _id: invitation.accessRoleId,
+                    kind: 'role',
+                    archived: false,
+                  },
+                  { session },
+                )))
+            )
+              return false;
             const current = await invitations.findOneAndUpdate(
               {
                 _id: invitation._id,
@@ -244,6 +259,9 @@ export function workspaceAccessRoutes(
               teamAccess: current.role === 'editor',
               role: current.role,
               ...(current.memberId && { memberId: current.memberId }),
+              ...(current.role === 'custom' && {
+                accessRoleId: current.accessRoleId,
+              }),
               passwordHash,
               revision: 1,
               createdAt: new Date(),

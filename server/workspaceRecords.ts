@@ -1,10 +1,13 @@
+import { authorizeDelegatedCommand, customSalesCommand } from './iamSales.js';
+import { customGrant } from './iamRecords.js';
 import { requestFailure } from './serviceLog.js';
+import { iamRoleRoutes, verifyCustomWrite } from './iamRoles.js';
 import { operationsRoutes } from './operations.js';
 import { salesRoutes } from './sales.js';
 import { clientRoutes } from './clients.js';
 import { issueInvitation, securityNotice } from './invitation.js';
 import { withinLimit } from './authRateLimit.js';
-import { documentRegister } from './documentRegister.js';
+import { documentRegister, documentScope } from './documentRegister.js';
 import { auditDocumentNumbers } from './documentAudit.js';
 import {
   claimNewDocuments,
@@ -36,6 +39,7 @@ import { activityPage, activityQuery } from './activityLog.js';
 import { z } from 'zod';
 import {
   applyCommand,
+  isDelegatedLegacyCommand,
   blankWorkspace,
   commandSchema,
   viewFor,
@@ -71,6 +75,12 @@ export type WorkspaceDocument = {
   replays: Replay[];
 };
 type Identity = Actor & { email: string };
+type DelegatedContext = Parameters<typeof verifyCustomWrite>[2];
+type CommandActor =
+  | Identity
+  | ({ role: 'custom'; memberId: string; email: string } & Awaited<
+      ReturnType<typeof verifyCustomWrite>
+    >);
 
 const commandRequest = z.object({
   requestId: z.uuid(),
@@ -217,6 +227,10 @@ export function workspaceRecords(
       account.role === 'owner' || account.inviteAdmins === true;
     next();
   };
+  router.use(
+    '/team/access-roles',
+    iamRoleRoutes(collections, client, verifyCurrentPassword, recheckAccount),
+  );
   router.get('/my-shoots', async (_req, res) => {
     const actor = res.locals.workspaceActor;
     if (actor.role !== 'editor') {
@@ -403,7 +417,8 @@ export function workspaceRecords(
   async function commit(
     records: Collection<WorkspaceDocument>,
     body: z.infer<typeof commandRequest>,
-    actor: Identity,
+    actor: CommandActor,
+    delegated?: DelegatedContext,
   ) {
     if (body.command.type === 'delivery.update')
       throw new WorkspaceError(
@@ -424,13 +439,19 @@ export function workspaceRecords(
     }[requested.type.split('.')[0]];
     if (
       !module ||
-      !hasPermission(actor.role, module + '.write') ||
+      (actor.role === 'custom'
+        ? !delegated
+        : !hasPermission(actor.role, module + '.write')) ||
       (requested.type === 'payment.record' &&
         requested.kind !== 'Payment' &&
         actor.role !== 'owner')
     )
       throw new WorkspaceError(403, 'This action requires additional access.');
     const before = await getData();
+    if (actor.role === 'custom')
+      authorizeDelegatedCommand(actor, requested, before.data);
+    const responseData = (data: WorkspaceDocument['data']) =>
+      actor.role === 'custom' ? blankWorkspace() : viewFor(data, actor);
     const digest = createHash('sha256')
       .update(JSON.stringify(body.command))
       .digest('hex');
@@ -445,7 +466,7 @@ export function workspaceRecords(
         );
       return {
         revision: before.revision,
-        data: viewFor(before.data, actor),
+        data: responseData(before.data),
         result: replay.result,
       };
     }
@@ -576,7 +597,11 @@ export function workspaceRecords(
       const write = (session?: import('mongodb').ClientSession) =>
         records.findOneAndUpdate(
           { _id: 'studio', revision: before.revision },
-          { $set: { data }, $inc: { revision: 1 }, $push: { replays: entry } },
+          {
+            $set: { data },
+            $inc: { revision: 1 },
+            $push: { replays: entry },
+          },
           { upsert: before.revision === 0, returnDocument: 'after', session },
         );
       const operation = body.command;
@@ -595,6 +620,7 @@ export function workspaceRecords(
         !recording &&
         !before.data.quotes.find((q) => q.id === operation.id)?.bookingId;
       if (
+        delegated ||
         converting ||
         recording ||
         savedCrew ||
@@ -609,6 +635,14 @@ export function workspaceRecords(
       ) {
         after = await client.withSession((session) =>
           session.withTransaction(async () => {
+            if (delegated) {
+              const current = await verifyCustomWrite(
+                collections,
+                session,
+                delegated,
+              );
+              authorizeDelegatedCommand(current, operation, before.data);
+            }
             if (operation.type === 'expense.create' && operation.jobId) {
               const job = await collections.editingJobs.findOne(
                 { _id: operation.jobId },
@@ -722,6 +756,11 @@ export function workspaceRecords(
               );
             }
             const updated = await write(session);
+            if (delegated && !updated)
+              throw new WorkspaceError(
+                409,
+                'Another change was saved. Review the updated record and try again.',
+              );
             if (updated)
               await claimNewDocuments(collections, session, before.data, data);
             if (updated && (savedCrew || converting)) {
@@ -842,6 +881,20 @@ export function workspaceRecords(
                 actor.email,
                 operation.reason,
               );
+            if (delegated && updated && operation.type !== 'quote.accept') {
+              await workspaceAudit.insertOne(
+                {
+                  actor: actor.email,
+                  category: 'business',
+                  operationId: body.requestId,
+                  action: operation.type,
+                  target: result.id,
+                  timestamp: new Date(),
+                  result: 'success',
+                },
+                { session },
+              );
+            }
             return updated;
           }),
         );
@@ -849,6 +902,11 @@ export function workspaceRecords(
     } catch (error) {
       if (!(error instanceof MongoServerError) || error.code !== 11000)
         throw error;
+      if (delegated)
+        throw new WorkspaceError(
+          409,
+          'Another change was saved. Review the updated record and try again.',
+        );
       after = null;
     }
     if (!after) {
@@ -859,7 +917,7 @@ export function workspaceRecords(
       if (committed?.digest === digest && committed.actor === actor.email)
         return {
           revision: latest.revision,
-          data: viewFor(latest.data, actor),
+          data: responseData(latest.data),
           result: committed.result,
         };
       throw new WorkspaceError(
@@ -869,13 +927,31 @@ export function workspaceRecords(
     }
     return {
       revision: after.revision,
-      data: viewFor(after.data, actor),
+      data: responseData(after.data),
       result,
     };
   }
 
-  router.get('/reports', onlyOwner, async (req, res) => {
+  router.get('/reports', async (req, res) => {
+    const actor = res.locals.workspaceActor;
+    const grant = customGrant(actor, 'profit-loss');
     const project = req.query.project;
+    if (
+      req.query.export !== undefined &&
+      (req.query.export !== '1' || req.query.view !== 'summary')
+    )
+      return res.sendStatus(400);
+    if (actor.role === 'custom' && req.query.export === '1' && !grant?.export)
+      return res.sendStatus(403);
+    if (
+      actor.role !== 'owner' &&
+      (grant?.scope !== 'all' ||
+        !grant.details ||
+        (project === undefined &&
+          req.query.view !== 'summary' &&
+          req.query.view !== 'overview'))
+    )
+      return res.sendStatus(403);
     if (
       project !== undefined &&
       (typeof project !== 'string' || !project || project.length > 160)
@@ -1024,16 +1100,22 @@ export function workspaceRecords(
     '/structured-estimates',
     structuredEstimateRoutes(collections, client),
   );
-  router.use('/team-payments', onlyOwner, teamPayRoutes(collections, client));
+  router.use('/team-payments', teamPayRoutes(collections, client));
   router.use('/billing', billingRoutes(collections, client));
   router.use('/editing', editingRoutes(collections, client));
   router.use('/assignments', assignmentRoutes(collections, client));
   router.use(
     '/members',
-    memberRoutes(collections, client, verifyCurrentPassword),
+    memberRoutes(
+      collections,
+      client,
+      verifyCurrentPassword,
+      access,
+      recheckAccount,
+    ),
   );
-  router.use('/operations', operationsRoutes(collections));
-  router.use('/sales', salesRoutes(collections));
+  router.use('/operations', operationsRoutes(collections, client));
+  router.use('/sales', salesRoutes(collections, client));
   router.use('/clients', clientRoutes(collections, client));
   router.get('/records', async (_req, res) => {
     const actor = res.locals.workspaceActor as Identity;
@@ -1050,13 +1132,48 @@ export function workspaceRecords(
     res.json({ revision, data: viewFor(data, actor) });
   });
   router.post('/commands', async (req, res) => {
-    requireWorkspaceRead(res.locals.workspaceActor);
+    const custom = res.locals.workspaceActor.role === 'custom';
+    if (
+      custom &&
+      !isDelegatedLegacyCommand(req.body?.command?.type) &&
+      !['client.create', 'lead.create', 'lead.followup'].includes(
+        req.body?.command?.type,
+      )
+    )
+      throw new WorkspaceError(403, 'This action requires additional access.');
+    if (!custom) requireWorkspaceRead(res.locals.workspaceActor);
     const body = commandRequest.safeParse(req.body);
     if (!body.success) {
       const issue = body.error.issues[0];
       res.status(422).json({
         message: `Check ${issue?.path.join('.') || 'the form'}: ${issue?.message || 'invalid value'}.`,
       });
+      return;
+    }
+    if (custom && isDelegatedLegacyCommand(body.data.command.type)) {
+      if (collections.pilotWriter)
+        throw new WorkspaceError(
+          403,
+          'This action is unavailable under the rehearsal writer.',
+        );
+      const result = await commit(
+        workspaceData,
+        body.data,
+        res.locals.workspaceActor as CommandActor,
+        res.locals as DelegatedContext,
+      );
+      res.json({ revision: result.revision, result: result.result });
+      return;
+    }
+    if (custom) {
+      res.json(
+        await customSalesCommand(
+          collections,
+          client,
+          body.data,
+          res.locals as Parameters<typeof customSalesCommand>[3],
+        ),
+      );
       return;
     }
     if (collections.pilotWriter) {
@@ -1087,7 +1204,18 @@ export function workspaceRecords(
     }
     res.json(saved);
   });
-  router.get('/document-register', canReadDocuments, async (req, res) => {
+  const canReadRegister: RequestHandler = (req, res, next) => {
+    const actor = res.locals.workspaceActor;
+    if (actor.role !== 'custom') return canReadDocuments(req, res, next);
+    const grant = customGrant(actor, 'documents');
+    if (
+      grant?.scope === 'all' ||
+      (grant?.scope === 'assigned' && actor.memberId)
+    )
+      return next();
+    res.status(403).json({ message: 'Document register access required.' });
+  };
+  router.get('/document-register', canReadRegister, async (req, res) => {
     const params = z
       .object({
         q: z.string().max(160).default(''),
@@ -1096,16 +1224,30 @@ export function workspaceRecords(
       .safeParse(req.query);
     if (!params.success)
       throw new WorkspaceError(422, 'Check the search and page.');
-    const includeTeam = res.locals.workspaceActor.role === 'owner';
+    const actor = res.locals.workspaceActor;
+    const payroll = customGrant(actor, 'team-payments');
+    const teamMember = payroll?.scope === 'own' ? actor.memberId : undefined;
+    const includeTeam =
+      actor.role === 'owner' ||
+      (payroll?.details &&
+        payroll.download &&
+        (payroll.scope === 'all' || !!teamMember));
+
+    const assignedMember =
+      customGrant(actor, 'documents')?.scope === 'assigned'
+        ? actor.memberId
+        : undefined;
     const result = await client.withSession((session) =>
       session.withTransaction(
         () =>
           documentRegister(
             collections,
             session,
-            includeTeam,
+            Boolean(includeTeam),
             params.data.q,
             params.data.page,
+            assignedMember,
+            teamMember,
           ),
         { readConcern: { level: 'snapshot' } },
       ),
@@ -1123,99 +1265,193 @@ export function workspaceRecords(
     );
     res.json(result);
   });
-  router.get('/documents/:id', canReadDocuments, async (req, res) => {
-    if (req.query.view === 'preview') {
-      const id = req.params.id;
-      const fields =
-        'issuedOn receiptType projectReference separateBookingConfirmation paymentSchedule id number templateVersion crewLayout kind financial jobId due balance advance subtotal client.name client.address client.id client.phone client.couple studio.name studio.address studio.email studio.contacts date events deliverables total received transaction rows note standard terms validUntil estimateId bookingId';
-      const row = await workspaceData
-        .aggregate<{
-          revision: number;
-          selected: StudioData['documents'];
-          links: Pick<
-            StudioData['documents'][number],
-            'id' | 'number' | 'kind' | 'bookingId' | 'estimateId'
-          >[];
-          finance: { type: string; doc: string }[];
-        }>([
-          { $match: { _id: 'studio', 'data.documents.id': id } },
-          {
-            $project: {
-              revision: 1,
-              selected: {
-                $filter: {
-                  input: '$data.documents',
-                  as: 'doc',
-                  cond: { $eq: ['$$doc.id', { $literal: id }] },
+  router.get(
+    '/documents/:id',
+    (req, res, next) => {
+      const actor = res.locals.workspaceActor;
+      if (actor.role !== 'custom') return canReadDocuments(req, res, next);
+      const grant = customGrant(actor, 'documents');
+      if (
+        grant &&
+        ['assigned', 'all'].includes(grant.scope) &&
+        (req.query.view === 'preview'
+          ? grant.details || grant.download
+          : grant.download)
+      )
+        return next();
+      return res.sendStatus(403);
+    },
+    async (req, res) => {
+      const actor = res.locals.workspaceActor;
+      if (actor.role === 'custom') {
+        const id = req.params.id;
+        const grant = customGrant(actor, 'documents');
+        const assigned =
+          grant?.scope === 'assigned' ? actor.memberId : undefined;
+        if (grant?.scope === 'assigned' && !assigned)
+          return res.sendStatus(403);
+        const result = await client.withSession((session) =>
+          session.withTransaction(
+            async () => {
+              const row = await workspaceData.findOne(
+                { _id: 'studio' },
+                { session },
+              );
+              const d = row?.data.documents.find((item) => item.id === id);
+              if (!row || !d)
+                throw new WorkspaceError(404, 'Document not found.');
+              const access = await documentScope(
+                collections,
+                session,
+                row.data,
+                assigned,
+              );
+              if (!access.canReadDocument(d))
+                throw new WorkspaceError(404, 'Document not found.');
+              if (req.query.view !== 'preview') {
+                const audit = !d.issuedOn
+                  ? await collections.workspaceAudit.findOne(
+                      {
+                        target: d.id,
+                        action: {
+                          $in: ['quote.issue', 'bill.issue', 'payment.record'],
+                        },
+                      },
+                      { session, projection: { timestamp: 1 } },
+                    )
+                  : null;
+                return {
+                  ...d,
+                  pdfFilename: workspaceDocumentFilename(
+                    d,
+                    audit?.timestamp && documentDay(audit.timestamp),
+                  ),
+                };
+              }
+              const linked = row.data.documents
+                .filter(
+                  (other) =>
+                    other.id !== id &&
+                    ((d.bookingId && d.bookingId === other.bookingId) ||
+                      (d.estimateId && d.estimateId === other.estimateId)) &&
+                    access.canReadDocument(other),
+                )
+                .map(({ id, kind, number, bookingId, estimateId }) => ({
+                  id,
+                  kind,
+                  number,
+                  bookingId,
+                  estimateId,
+                }));
+              return {
+                revision: row.revision,
+                data: {
+                  documents: [d, ...linked],
+                  finance: row.data.finance?.filter(
+                    (e) => e.type === 'void' && e.doc === id,
+                  ),
                 },
-              },
-              links: '$data.documents',
-              finance: {
-                $filter: {
-                  input: { $ifNull: ['$data.finance', []] },
-                  as: 'e',
-                  cond: {
-                    $and: [
-                      { $eq: ['$$e.doc', { $literal: id }] },
-                      { $eq: ['$$e.type', 'void'] },
-                    ],
+              };
+            },
+            { readConcern: { level: 'snapshot' } },
+          ),
+        );
+        res.set('Cache-Control', 'private, no-store').json(result);
+        return;
+      }
+      if (req.query.view === 'preview') {
+        const id = req.params.id;
+        const fields =
+          'issuedOn receiptType projectReference separateBookingConfirmation paymentSchedule id number templateVersion crewLayout kind financial jobId due balance advance subtotal client.name client.address client.id client.phone client.couple studio.name studio.address studio.email studio.contacts date events deliverables total received transaction rows note standard terms validUntil estimateId bookingId';
+        const row = await workspaceData
+          .aggregate<{
+            revision: number;
+            selected: StudioData['documents'];
+            links: Pick<
+              StudioData['documents'][number],
+              'id' | 'number' | 'kind' | 'bookingId' | 'estimateId'
+            >[];
+            finance: { type: string; doc: string }[];
+          }>([
+            { $match: { _id: 'studio', 'data.documents.id': id } },
+            {
+              $project: {
+                revision: 1,
+                selected: {
+                  $filter: {
+                    input: '$data.documents',
+                    as: 'doc',
+                    cond: { $eq: ['$$doc.id', { $literal: id }] },
+                  },
+                },
+                links: '$data.documents',
+                finance: {
+                  $filter: {
+                    input: { $ifNull: ['$data.finance', []] },
+                    as: 'e',
+                    cond: {
+                      $and: [
+                        { $eq: ['$$e.doc', { $literal: id }] },
+                        { $eq: ['$$e.type', 'void'] },
+                      ],
+                    },
                   },
                 },
               },
             },
-          },
-          {
-            $project: {
-              revision: 1,
-              ...Object.fromEntries(
-                fields.split(' ').map((k) => ['selected.' + k, 1]),
-              ),
-              'links.id': 1,
-              'links.kind': 1,
-              'links.number': 1,
-              'links.estimateId': 1,
-              'links.bookingId': 1,
-              'finance.type': 1,
-              'finance.doc': 1,
+            {
+              $project: {
+                revision: 1,
+                ...Object.fromEntries(
+                  fields.split(' ').map((k) => ['selected.' + k, 1]),
+                ),
+                'links.id': 1,
+                'links.kind': 1,
+                'links.number': 1,
+                'links.estimateId': 1,
+                'links.bookingId': 1,
+                'finance.type': 1,
+                'finance.doc': 1,
+              },
             },
-          },
-        ])
-        .next();
-      const d = row?.selected[0];
-      if (!row || !d) throw new WorkspaceError(404, 'Document not found.');
-      const linked = row.links.filter(
-        (x) =>
-          x.id !== id &&
-          ((d.bookingId && d.bookingId === x.bookingId) ||
-            (d.estimateId && d.estimateId === x.estimateId)),
+          ])
+          .next();
+        const d = row?.selected[0];
+        if (!row || !d) throw new WorkspaceError(404, 'Document not found.');
+        const linked = row.links.filter(
+          (x) =>
+            x.id !== id &&
+            ((d.bookingId && d.bookingId === x.bookingId) ||
+              (d.estimateId && d.estimateId === x.estimateId)),
+        );
+        res.set('Cache-Control', 'no-store').json({
+          revision: row.revision,
+          data: { documents: [d, ...linked], finance: row.finance },
+        });
+        return;
+      }
+      const { data } = await getData();
+      const document = data.documents.find((d) => d.id === req.params.id);
+      if (!document) {
+        res.status(404).json({ message: 'Document not found.' });
+        return;
+      }
+      const audit = !document.issuedOn
+        ? await collections.workspaceAudit.findOne(
+            {
+              target: document.id,
+              action: { $in: ['quote.issue', 'bill.issue', 'payment.record'] },
+            },
+            { projection: { timestamp: 1 } },
+          )
+        : null;
+      const pdfFilename = workspaceDocumentFilename(
+        document,
+        audit?.timestamp && documentDay(audit.timestamp),
       );
-      res.set('Cache-Control', 'no-store').json({
-        revision: row.revision,
-        data: { documents: [d, ...linked], finance: row.finance },
-      });
-      return;
-    }
-    const { data } = await getData();
-    const document = data.documents.find((d) => d.id === req.params.id);
-    if (!document) {
-      res.status(404).json({ message: 'Document not found.' });
-      return;
-    }
-    const audit = !document.issuedOn
-      ? await collections.workspaceAudit.findOne(
-          {
-            target: document.id,
-            action: { $in: ['quote.issue', 'bill.issue', 'payment.record'] },
-          },
-          { projection: { timestamp: 1 } },
-        )
-      : null;
-    const pdfFilename = workspaceDocumentFilename(
-      document,
-      audit?.timestamp && documentDay(audit.timestamp),
-    );
-    res.json({ ...document, pdfFilename });
-  });
+      res.json({ ...document, pdfFilename });
+    },
+  );
   async function memberRows() {
     const members = await users
       .find(
@@ -1231,6 +1467,7 @@ export function workspaceRecords(
             emailNormalized: 1,
             createdAt: 1,
             memberId: 1,
+            accessRoleId: 1,
           },
         },
       )
@@ -1260,6 +1497,7 @@ export function workspaceRecords(
             name: 1,
             email: 1,
             role: 1,
+            accessRoleId: 1,
             status: 1,
             memberId: 1,
             delivery: 1,
@@ -1305,6 +1543,7 @@ export function workspaceRecords(
         q: z.string().max(200).default(''),
         role: z.string().max(30).optional(),
         status: z.string().max(30).optional(),
+        section: z.literal('invitations').optional(),
       })
       .safeParse(req.query);
     if (!query.success) return res.sendStatus(400);
@@ -1322,10 +1561,15 @@ export function workspaceRecords(
       })
       .map((link) => ({
         ...link,
-        status: link.status === 'pending' ? 'invited' : 'expired',
+        status:
+          link.status === 'pending' && link.expiresAt > new Date()
+            ? 'invited'
+            : 'expired',
       }));
-    const { page, q, role, status } = query.data;
-    const items = [...members, ...invites].filter(
+    const { page, q, role, status, section } = query.data;
+    const items = (
+      section === 'invitations' ? invites : [...members, ...invites]
+    ).filter(
       (m) =>
         (!role || role === m.role) &&
         (!status || status === m.status) &&
@@ -1340,6 +1584,7 @@ export function workspaceRecords(
     });
   });
   router.get('/team/sessions', onlyOwner, async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
     const sessions = await workspaceSessions
       .find(
         { expiresAt: { $gt: new Date() }, replacedAt: { $exists: false } },
@@ -1357,15 +1602,22 @@ export function workspaceRecords(
       })),
     );
   });
-  router.get('/audit', onlyOwner, async (req, res) => {
+  router.get('/audit', async (req, res) => {
+    const actor = res.locals.workspaceActor;
+    const self =
+      actor.role === 'custom' &&
+      customGrant(actor, 'activity-log')?.scope === 'own'
+        ? actor.email
+        : undefined;
+    if (!self && actor.role !== 'owner') return res.sendStatus(403);
     res.set('Cache-Control', 'no-store');
     // Older Studio builds expect a bare array for the unfiltered URL.
-    if (Object.keys(req.query).length) {
+    if (self || Object.keys(req.query).length) {
       const query = activityQuery.safeParse(req.query);
       if (!query.success)
         return res.status(400).json({ message: 'Invalid activity filters.' });
       return res.json(
-        await activityPage({ users, workspaceAudit }, query.data),
+        await activityPage({ users, workspaceAudit }, query.data, self),
       );
     }
     const events = await workspaceAudit
@@ -1433,6 +1685,7 @@ export function workspaceRecords(
         name: old.name,
         role: old.role,
         memberId: old.memberId,
+        accessRoleId: old.accessRoleId,
         resend: old._id,
         revision: res.locals.accountRevision,
       });

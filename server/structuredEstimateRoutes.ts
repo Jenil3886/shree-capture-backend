@@ -1,3 +1,5 @@
+import { verifyCustomWrite } from './iamRoles.js';
+import { customGrant } from './iamRecords.js';
 import { deliveryRules, isGallery } from './packageDelivery.js';
 import {
   requiresIndividualReview,
@@ -42,7 +44,11 @@ import {
   type Scope,
 } from './structuredEstimate.js';
 
-type Author = { role: 'owner' | 'manager'; email: string; accountId: string };
+type Author = {
+  role: 'owner' | 'manager' | 'custom';
+  email: string;
+  accountId: string;
+};
 export type StructuredVersion = {
   _id: string;
   quoteId: string;
@@ -265,9 +271,46 @@ export function structuredEstimateRoutes(
     estimateCostPlans,
     workspaceData,
   } = c;
-  router.use((_req, res, next) => {
+  function delegatedAuthor(actor: Parameters<typeof customGrant>[0]) {
+    const estimates = customGrant(actor, 'estimates');
+    return estimates?.scope === 'all' &&
+      estimates.details &&
+      estimates.structured &&
+      customGrant(actor, 'clients')?.scope === 'all'
+      ? estimates
+      : undefined;
+  }
+  router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (!['owner', 'manager'].includes(res.locals.workspaceActor?.role))
+    const actor = res.locals.workspaceActor;
+    if (actor?.role === 'custom') {
+      const path = req.path.replace(/\/$/, '');
+      const grant = delegatedAuthor(actor);
+      const estimates = customGrant(actor, 'estimates');
+      const canUseDefaults =
+        estimates?.scope === 'all' &&
+        estimates.details &&
+        (estimates.create || estimates.revise || estimates.issue);
+      if (
+        req.method === 'GET' &&
+        ((path === '/defaults' && canUseDefaults) ||
+          (grant &&
+            (/^\/versions\/[a-z0-9-]+(?:\/\d+)?$/i.test(path) ||
+              path === '/status' ||
+              (path === '/catalog' &&
+                req.query.authoring === '1' &&
+                (grant.create || grant.revise)))))
+      )
+        return next();
+      if (
+        req.method === 'POST' &&
+        grant &&
+        (grant.create || grant.revise) &&
+        ['/draft', '/calculate', '/versions'].includes(path)
+      )
+        return next();
+    }
+    if (!['owner', 'manager'].includes(actor?.role))
       throw new WorkspaceError(403, 'Estimate access is required.');
     next();
   });
@@ -296,6 +339,7 @@ export function structuredEstimateRoutes(
     run: (
       session: import('mongodb').ClientSession,
     ) => Promise<Receipt['result']>,
+    authorize?: (session: import('mongodb').ClientSession) => Promise<void>,
   ) {
     const digest = createHash('sha256')
       .update(JSON.stringify([action, body]))
@@ -308,6 +352,7 @@ export function structuredEstimateRoutes(
     try {
       return await mongo.withSession((session) =>
         session.withTransaction(async () => {
+          await authorize?.(session);
           const found = await estimateWriteReceipts.findOne(
             { _id: body.requestId },
             { session },
@@ -326,7 +371,7 @@ export function structuredEstimateRoutes(
         const found = await estimateWriteReceipts.findOne({
           _id: body.requestId,
         });
-        if (found) return replay(found);
+        if (found && !authorize) return replay(found);
         if (error.keyPattern?.serviceKey)
           conflict('A service with this name and category already exists.');
         conflict('Another change was saved. Refresh before retrying.');
@@ -599,7 +644,7 @@ export function structuredEstimateRoutes(
       .find(
         {
           head: true,
-          ...(res.locals.workspaceActor.role === 'manager' && {
+          ...(res.locals.workspaceActor.role !== 'owner' && {
             'value.archived': false,
           }),
         },
@@ -957,6 +1002,37 @@ export function structuredEstimateRoutes(
   router.post('/versions', async (req, res) => {
     const body = parse(saveSchema, req.body);
     const author: Author = res.locals.workspaceActor;
+    const delegated = author.role === 'custom';
+    const authorize = delegated
+      ? async (session: import('mongodb').ClientSession) => {
+          const actor = await verifyCustomWrite(
+            c,
+            session,
+            res.locals as Parameters<typeof verifyCustomWrite>[2],
+          );
+          const grant = delegatedAuthor(actor);
+          if (!grant || !(body.id ? grant.revise : grant.create))
+            throw new WorkspaceError(
+              403,
+              'Structured estimate authoring access required.',
+            );
+          const enquiries = customGrant(actor, 'enquiries');
+          if (
+            body.leadId &&
+            !(enquiries?.scope === 'all' && enquiries.details && enquiries.link)
+          )
+            throw new WorkspaceError(
+              403,
+              'Enquiry linking permission required.',
+            );
+          const clients = customGrant(actor, 'clients');
+          if (!body.id && !body.leadId && !body.clientId && !clients?.create)
+            throw new WorkspaceError(
+              403,
+              'Client creation permission required.',
+            );
+        }
+      : undefined;
     if (body.sourcePackage && body.id)
       invalid('Package provenance is set when creating a new estimate.');
     if (body.draft) draftKey(author, body.draft.owner, body.draft.scope);
@@ -966,345 +1042,359 @@ export function structuredEstimateRoutes(
     if (body.revision && !estimate.change)
       invalid('Explain what changed in this revision.');
     res.json(
-      await write('version', body, author, async (session) => {
-        if (!body.id && !body.sourcePackage && !estimate.milestones.length) {
-          const { approvedPaymentTerms } = await estimateDefaults(c, session);
-          if (approvedPaymentTerms)
-            estimate.milestones = approvedPaymentTerms.map((term) => ({
-              id: randomUUID(),
-              name: term.name,
-              mode: 'percentage',
-              value: term.value,
-              due: { anchor: term.paymentTrigger },
-            }));
-        }
-        const rules = await deliveryRules(c, session);
-        const unavailable = rules.checkEstimate(estimate, true);
-        for (const item of estimate.deliverables) {
-          if (!item.timelineOverride && !item.deadline && item.master) {
-            const approved = rules.approvedDeadline(item);
-            if (approved) item.deadline = approved;
+      await write(
+        'version',
+        body,
+        author,
+        async (session) => {
+          if (!body.id && !body.sourcePackage && !estimate.milestones.length) {
+            const { approvedPaymentTerms } = await estimateDefaults(c, session);
+            if (approvedPaymentTerms)
+              estimate.milestones = approvedPaymentTerms.map((term) => ({
+                id: randomUUID(),
+                name: term.name,
+                mode: 'percentage',
+                value: term.value,
+                due: { anchor: term.paymentTrigger },
+              }));
           }
-        }
-        if (unavailable)
-          invalid(
-            'Remove the unavailable service from this estimate: ' +
-              unavailable.name,
-          );
-        const totals = validateScope(estimate);
-        if (body.draft) {
-          const recoveryKey = draftKey(
-            author,
-            body.draft.owner,
-            body.draft.scope,
-          );
-          const allowed = body.id
-            ? body.draft.scope === 'quote:' + body.id
-            : body.draft.scope.startsWith('new:') &&
-              body.draft.scope.split(':')[1] === (body.leadId ?? '_') &&
-              body.draft.scope.split(':')[3] ===
-                (body.sourcePackage
-                  ? body.sourcePackage.id + '.' + body.sourcePackage.version
-                  : undefined);
-          if (!allowed) invalid('The draft does not match this estimate.');
-          const consumed = await estimateDrafts.updateOne(
-            {
-              _id: recoveryKey,
-              revision: body.draft.revision,
-              'snapshot.submitId': body.requestId,
-              'snapshot.expectedRevision': body.revision,
-              ...(body.basedOn && { 'snapshot.sourceVersion': body.basedOn }),
-            },
-            {
-              $set: {
-                revision: randomUUID(),
-                snapshot: null,
-                updatedAt: new Date(),
-                completed: { id: key, version: body.revision + 1 },
-              },
-            },
-            { session },
-          );
-          if (!consumed.matchedCount)
-            conflict(
-              'The saved draft changed. Review the saved copy before creating a revision.',
-            );
-        }
-        const workspace = await workspaceData.findOne(
-          { _id: 'studio' },
-          { session },
-        );
-        const data = workspace?.data ?? blankWorkspace();
-        const quote = data.quotes.find((item) => item.id === key);
-        if (body.id && quote?.format !== 'structured')
-          notFound('Structured estimate not found.');
-        if (quote) {
-          const agreement = await c.quoteControls.findOneAndUpdate(
-            { _id: key },
-            { $inc: { revision: 1 } },
-            { session, returnDocument: 'after' },
-          );
-          if (agreement?.accepted)
-            conflict(
-              'This quotation is accepted. Commercial changes require an amendment.',
-            );
-        }
-        if ((quote?.structuredVersion ?? 0) !== body.revision)
-          conflict('A newer estimate revision exists.');
-        const prior = body.revision
-          ? await estimateVersions.findOne(
-              { quoteId: key, version: body.revision },
-              { session },
-            )
-          : null;
-        if (body.basedOn && (!quote || body.basedOn > body.revision))
-          invalid('Select a saved source revision within this estimate.');
-        const basedOn =
-          body.basedOn && body.basedOn !== body.revision
-            ? await estimateVersions.findOne(
-                { quoteId: key, version: body.basedOn },
-                { session },
-              )
-            : prior;
-        if (body.basedOn && !basedOn)
-          notFound('The source estimate revision is unavailable.');
-        const sourcePackage = prior?.sourcePackage ?? body.sourcePackage;
-        const sample =
-          body.sourcePackage &&
-          (await sampleCollections(
-            mongo.db(estimateVersions.dbName),
-          ).packageVersions.findOne(
-            { _id: body.sourcePackage.id + ':' + body.sourcePackage.version },
-            { session },
-          ));
-        if (body.sourcePackage && !sample)
-          notFound('The source package version is unavailable.');
-        const sourceScope = sample ? sample.data.scope : undefined;
-        const approvedSample =
-          sample && sample.publishedAt && !sample.withdrawn
-            ? sample.data.scope
-            : undefined;
-        const references = new Map<string, Catalog>();
-        const retainedReferences = new Set([
-          ...scopeReferences(prior?.estimate),
-          ...scopeReferences(basedOn?.estimate),
-          ...scopeReferences(sourceScope && sampleEstimateScope(sourceScope)),
-        ]);
-        async function master(
-          link: { id: string; revision: number },
-          kind: Catalog['kind'],
-        ) {
-          const key = link.id + ':' + link.revision;
-          const found = references.get(key);
-          if (found?.kind === kind) return found;
-          const record = await estimateCatalog.findOne(
-            { _id: key },
-            { session },
-          );
-          if (!record || record.value.kind !== kind || record.value.archived)
-            return invalid('Check the selected ' + kind + ' reference.');
-          if (!record.head && !retainedReferences.has(key))
-            return conflict(
-              'A selected ' +
-                kind +
-                ' changed or was archived. Refresh the catalogue.',
-            );
-          references.set(key, record.value);
-          return record.value;
-        }
-        if (author.role !== 'owner') {
-          const approved = new Set(
-            [prior, basedOn].flatMap(
-              (v) => v?.estimate.proposal?.photos.map((p) => p.jpeg) ?? [],
-            ),
-          );
-          for (const photo of approvedSample?.proposal?.photos ?? [])
-            approved.add(photo.jpeg);
-          if (estimate.proposal?.photos.length) {
-            const templates = await estimateCatalog
-              .find(
-                {
-                  head: true,
-                  'value.kind': 'proposal',
-                  'value.archived': false,
-                },
-                { session },
-              )
-              .toArray();
-            for (const t of templates)
-              if (t.value.kind === 'proposal')
-                for (const p of t.value.proposal.photos) approved.add(p.jpeg);
-            if (estimate.proposal.photos.some((p) => !approved.has(p.jpeg)))
-              invalid('Choose approved portfolio photographs.');
+          const rules = await deliveryRules(c, session);
+          const unavailable = rules.checkEstimate(estimate, true);
+          for (const item of estimate.deliverables) {
+            if (!item.timelineOverride && !item.deadline && item.master) {
+              const approved = rules.approvedDeadline(item);
+              if (approved) item.deadline = approved;
+            }
           }
-          if (estimate.lines.some((l) => l.photo && !l.master))
-            invalid('Choose a catalogue service for the image.');
-        }
-        if (estimate.package) {
-          const pack = await master(estimate.package, 'package');
-          if (pack.kind === 'package')
-            for (const key of scopeReferences(pack.scope))
-              retainedReferences.add(key);
-        }
-        if (estimate.termsTemplate)
-          await master(estimate.termsTemplate, 'terms');
-        if (estimate.paymentTemplate)
-          await master(estimate.paymentTemplate, 'payment');
-        for (const item of estimate.events.flatMap((e) => e.requirements)) {
-          if (item.master) await master(item.master, item.kind);
-        }
-        for (const item of estimate.deliverables) {
-          if (!item.master) continue;
-          const definition = await master(item.master, 'deliverable');
-          if (
-            definition.kind === 'deliverable' &&
-            Object.keys(item.specifications).some(
-              (field) => !definition.fields.includes(field as never),
-            )
-          )
-            invalid('Check specification fields for ' + item.name + '.');
-        }
-        for (const line of estimate.lines) {
-          if (!line.master) continue;
-          const catalog = await master(line.master, 'service');
-          if (catalog.kind !== 'service') continue;
-          const variant =
-            line.variantId &&
-            catalog.variants.find((item) => item.id === line.variantId);
-          if (line.variantId && !variant)
-            invalid('Select an available service variant.');
-          const standard = variant || catalog;
-          const existing =
-            basedOn?.estimate.lines.find((item) => item.id === line.id) ??
-            approvedSample?.lines.find((item) => item.id === line.id);
-          const retained =
-            existing?.master?.id === line.master.id &&
-            existing?.master?.revision === line.master.revision &&
-            existing?.variantId === line.variantId &&
-            existing?.unitPaise === line.unitPaise &&
-            existing?.unit === line.unit &&
-            existing?.overrideReason === line.overrideReason;
-          if (
-            author.role !== 'owner' &&
-            line.photo &&
-            line.photo.jpeg !== catalog.photo?.jpeg
-          )
-            invalid('Use the approved service photo.');
-          if (standard.onRequest && !line.onRequest)
+          if (unavailable)
             invalid(
-              'Set an approved catalogue price before charging for ' +
-                line.name +
-                '.',
+              'Remove the unavailable service from this estimate: ' +
+                unavailable.name,
             );
-          if (
-            line.unit === standard.unit &&
-            line.unitPaise === standard.unitPaise
-          )
-            continue;
-          if (!retained) {
-            owner(author);
-            if (!line.overrideReason)
-              invalid(
-                'Give a reason for the price override on ' + line.name + '.',
+          const totals = validateScope(estimate);
+          if (body.draft) {
+            const recoveryKey = draftKey(
+              author,
+              body.draft.owner,
+              body.draft.scope,
+            );
+            const allowed = body.id
+              ? body.draft.scope === 'quote:' + body.id
+              : body.draft.scope.startsWith('new:') &&
+                body.draft.scope.split(':')[1] === (body.leadId ?? '_') &&
+                body.draft.scope.split(':')[3] ===
+                  (body.sourcePackage
+                    ? body.sourcePackage.id + '.' + body.sourcePackage.version
+                    : undefined);
+            if (!allowed) invalid('The draft does not match this estimate.');
+            const consumed = await estimateDrafts.updateOne(
+              {
+                _id: recoveryKey,
+                revision: body.draft.revision,
+                'snapshot.submitId': body.requestId,
+                'snapshot.expectedRevision': body.revision,
+                ...(body.basedOn && {
+                  'snapshot.sourceVersion': body.basedOn,
+                }),
+              },
+              {
+                $set: {
+                  revision: randomUUID(),
+                  snapshot: null,
+                  updatedAt: new Date(),
+                  completed: { id: key, version: body.revision + 1 },
+                },
+              },
+              { session },
+            );
+            if (!consumed.matchedCount)
+              conflict(
+                'The saved draft changed. Review the saved copy before creating a revision.',
               );
           }
-        }
-        const lead =
-          body.leadId && data.leads.find((l) => l.id === body.leadId);
-        if (body.leadId && !lead) notFound('Enquiry not found.');
-        if (lead && lead.estimateId && lead.estimateId !== key)
-          conflict('This enquiry already has an estimate.');
-        const clientId =
-          quote?.clientId ??
-          (lead ? lead.clientId : undefined) ??
-          body.clientId ??
-          randomUUID();
-        if (body.clientId && body.clientId !== clientId)
-          invalid('Use the client linked to this estimate.');
-        if (
-          (quote || lead || body.clientId) &&
-          !data.clients.some((item) => item.id === clientId)
-        )
-          notFound('Client not found.');
-        const version = body.revision + 1;
-        const client: Client = { id: clientId, ...body.client };
-        const savedAt = new Date();
-        const number = quote?.number ?? '';
-        const summary: Quote = {
-          id: key,
-          clientId,
-          versions: [],
-          format: 'structured',
-          structuredVersion: version,
-          ...(number && { number }),
-          structuredSummary: {
-            title: estimate.title,
-            clientName: client.name,
-            totalPaise: totals.totalPaise,
-            date: savedAt.toISOString().slice(0, 10),
-          },
-        };
-        if (!data.clients.some((item) => item.id === clientId))
-          data.clients.push(client);
-        if (lead) lead.estimateId = key;
-        data.quotes = [
-          ...data.quotes.filter((item) => item.id !== key),
-          summary,
-        ];
-        await estimateVersions.insertOne(
-          {
-            _id: key + ':' + version,
-            quoteId: key,
-            version,
-            number,
-            schemaVersion: 1,
-            ...(body.basedOn && { basedOn: body.basedOn }),
-            ...(sourcePackage && { sourcePackage }),
-            client,
-            estimate,
-            totals,
-            savedAt,
-            savedBy: author.email,
-          },
-          { session },
-        );
-        const update = await workspaceData.updateOne(
-          { _id: 'studio', revision: workspace?.revision ?? 0 },
-          {
-            $set: {
-              'data.clients': data.clients,
-              'data.leads': data.leads,
-              'data.quotes': data.quotes,
+          const workspace = await workspaceData.findOne(
+            { _id: 'studio' },
+            { session },
+          );
+          const data = workspace?.data ?? blankWorkspace();
+          const quote = data.quotes.find((item) => item.id === key);
+          if (body.id && quote?.format !== 'structured')
+            notFound('Structured estimate not found.');
+          if (quote) {
+            const agreement = await c.quoteControls.findOneAndUpdate(
+              { _id: key },
+              { $inc: { revision: 1 } },
+              { session, returnDocument: 'after' },
+            );
+            if (agreement?.accepted)
+              conflict(
+                'This quotation is accepted. Commercial changes require an amendment.',
+              );
+          }
+          if ((quote?.structuredVersion ?? 0) !== body.revision)
+            conflict('A newer estimate revision exists.');
+          const prior = body.revision
+            ? await estimateVersions.findOne(
+                { quoteId: key, version: body.revision },
+                { session },
+              )
+            : null;
+          if (body.basedOn && (!quote || body.basedOn > body.revision))
+            invalid('Select a saved source revision within this estimate.');
+          const basedOn =
+            body.basedOn && body.basedOn !== body.revision
+              ? await estimateVersions.findOne(
+                  { quoteId: key, version: body.basedOn },
+                  { session },
+                )
+              : prior;
+          if (body.basedOn && !basedOn)
+            notFound('The source estimate revision is unavailable.');
+          const sourcePackage = prior?.sourcePackage ?? body.sourcePackage;
+          const sample =
+            body.sourcePackage &&
+            (await sampleCollections(
+              mongo.db(estimateVersions.dbName),
+            ).packageVersions.findOne(
+              {
+                _id: body.sourcePackage.id + ':' + body.sourcePackage.version,
+              },
+              { session },
+            ));
+          if (body.sourcePackage && !sample)
+            notFound('The source package version is unavailable.');
+          if (delegated && sample && (!sample.publishedAt || sample.withdrawn))
+            notFound('The source package version is unavailable.');
+          const sourceScope = sample ? sample.data.scope : undefined;
+          const approvedSample =
+            sample && sample.publishedAt && !sample.withdrawn
+              ? sample.data.scope
+              : undefined;
+          const references = new Map<string, Catalog>();
+          const retainedReferences = new Set([
+            ...scopeReferences(prior?.estimate),
+            ...scopeReferences(basedOn?.estimate),
+            ...scopeReferences(sourceScope && sampleEstimateScope(sourceScope)),
+          ]);
+          async function master(
+            link: { id: string; revision: number },
+            kind: Catalog['kind'],
+          ) {
+            const key = link.id + ':' + link.revision;
+            const found = references.get(key);
+            if (found?.kind === kind) return found;
+            const record = await estimateCatalog.findOne(
+              { _id: key },
+              { session },
+            );
+            if (!record || record.value.kind !== kind || record.value.archived)
+              return invalid('Check the selected ' + kind + ' reference.');
+            if (!record.head && !retainedReferences.has(key))
+              return conflict(
+                'A selected ' +
+                  kind +
+                  ' changed or was archived. Refresh the catalogue.',
+              );
+            references.set(key, record.value);
+            return record.value;
+          }
+          if (author.role !== 'owner') {
+            const approved = new Set(
+              [prior, basedOn].flatMap(
+                (v) => v?.estimate.proposal?.photos.map((p) => p.jpeg) ?? [],
+              ),
+            );
+            for (const photo of approvedSample?.proposal?.photos ?? [])
+              approved.add(photo.jpeg);
+            if (estimate.proposal?.photos.length) {
+              const templates = await estimateCatalog
+                .find(
+                  {
+                    head: true,
+                    'value.kind': 'proposal',
+                    'value.archived': false,
+                  },
+                  { session },
+                )
+                .toArray();
+              for (const t of templates)
+                if (t.value.kind === 'proposal')
+                  for (const p of t.value.proposal.photos) approved.add(p.jpeg);
+              if (estimate.proposal.photos.some((p) => !approved.has(p.jpeg)))
+                invalid('Choose approved portfolio photographs.');
+            }
+            if (estimate.lines.some((l) => l.photo && !l.master))
+              invalid('Choose a catalogue service for the image.');
+          }
+          if (estimate.package) {
+            const pack = await master(estimate.package, 'package');
+            if (pack.kind === 'package')
+              for (const key of scopeReferences(pack.scope))
+                retainedReferences.add(key);
+          }
+          if (estimate.termsTemplate)
+            await master(estimate.termsTemplate, 'terms');
+          if (estimate.paymentTemplate)
+            await master(estimate.paymentTemplate, 'payment');
+          for (const item of estimate.events.flatMap((e) => e.requirements)) {
+            if (item.master) await master(item.master, item.kind);
+          }
+          for (const item of estimate.deliverables) {
+            if (!item.master) continue;
+            const definition = await master(item.master, 'deliverable');
+            if (
+              definition.kind === 'deliverable' &&
+              Object.keys(item.specifications).some(
+                (field) => !definition.fields.includes(field as never),
+              )
+            )
+              invalid('Check specification fields for ' + item.name + '.');
+          }
+          for (const line of estimate.lines) {
+            if (!line.master) continue;
+            const catalog = await master(line.master, 'service');
+            if (catalog.kind !== 'service') continue;
+            const variant =
+              line.variantId &&
+              catalog.variants.find((item) => item.id === line.variantId);
+            if (line.variantId && !variant)
+              invalid('Select an available service variant.');
+            const standard = variant || catalog;
+            const existing =
+              basedOn?.estimate.lines.find((item) => item.id === line.id) ??
+              approvedSample?.lines.find((item) => item.id === line.id);
+            const retained =
+              existing?.master?.id === line.master.id &&
+              existing?.master?.revision === line.master.revision &&
+              existing?.variantId === line.variantId &&
+              existing?.unitPaise === line.unitPaise &&
+              existing?.unit === line.unit &&
+              existing?.overrideReason === line.overrideReason;
+            if (
+              author.role !== 'owner' &&
+              line.photo &&
+              line.photo.jpeg !== catalog.photo?.jpeg
+            )
+              invalid('Use the approved service photo.');
+            if (standard.onRequest && !line.onRequest)
+              invalid(
+                'Set an approved catalogue price before charging for ' +
+                  line.name +
+                  '.',
+              );
+            if (
+              line.unit === standard.unit &&
+              line.unitPaise === standard.unitPaise
+            )
+              continue;
+            if (!retained) {
+              owner(author);
+              if (!line.overrideReason)
+                invalid(
+                  'Give a reason for the price override on ' + line.name + '.',
+                );
+            }
+          }
+          const lead =
+            body.leadId && data.leads.find((l) => l.id === body.leadId);
+          if (body.leadId && !lead) notFound('Enquiry not found.');
+          if (lead && lead.estimateId && lead.estimateId !== key)
+            conflict('This enquiry already has an estimate.');
+          const clientId =
+            quote?.clientId ??
+            (lead ? lead.clientId : undefined) ??
+            body.clientId ??
+            randomUUID();
+          if (delegated && lead && quote && lead.clientId !== quote.clientId)
+            invalid('Use the enquiry linked to the estimate client.');
+          if (body.clientId && body.clientId !== clientId)
+            invalid('Use the client linked to this estimate.');
+          if (
+            (quote || lead || body.clientId) &&
+            !data.clients.some((item) => item.id === clientId)
+          )
+            notFound('Client not found.');
+          const version = body.revision + 1;
+          const client: Client = { id: clientId, ...body.client };
+          const savedAt = new Date();
+          const number = quote?.number ?? '';
+          const summary: Quote = {
+            id: key,
+            clientId,
+            versions: [],
+            format: 'structured',
+            structuredVersion: version,
+            ...(number && { number }),
+            structuredSummary: {
+              title: estimate.title,
+              clientName: client.name,
+              totalPaise: totals.totalPaise,
+              date: savedAt.toISOString().slice(0, 10),
             },
-            $setOnInsert: {
-              'data.settings': data.settings,
-              'data.bookings': data.bookings,
-              'data.shoots': data.shoots,
-              'data.payments': data.payments,
-              'data.documents': data.documents,
-              'data.expenses': data.expenses,
-              replays: [],
+          };
+          if (!data.clients.some((item) => item.id === clientId))
+            data.clients.push(client);
+          if (lead) lead.estimateId = key;
+          data.quotes = [
+            ...data.quotes.filter((item) => item.id !== key),
+            summary,
+          ];
+          await estimateVersions.insertOne(
+            {
+              _id: key + ':' + version,
+              quoteId: key,
+              version,
+              number,
+              schemaVersion: 1,
+              ...(body.basedOn && { basedOn: body.basedOn }),
+              ...(sourcePackage && { sourcePackage }),
+              client,
+              estimate,
+              totals,
+              savedAt,
+              savedBy: author.email,
             },
-            $inc: { revision: 1 },
-          },
-          { session, upsert: !workspace },
-        );
-        if (!update.matchedCount && !update.upsertedCount)
-          conflict('Workspace changed while saving.');
-        await c.workspaceAudit.insertOne(
-          {
-            actor: author.email,
-            category: 'business',
-            action: 'structuredEstimate.versionSaved',
-            operationId: body.requestId,
-            target: key,
-            timestamp: savedAt,
-            result: 'success',
-          },
-          { session },
-        );
-        return { id: key, version };
-      }),
+            { session },
+          );
+          const update = await workspaceData.updateOne(
+            { _id: 'studio', revision: workspace?.revision ?? 0 },
+            {
+              $set: {
+                'data.clients': data.clients,
+                'data.leads': data.leads,
+                'data.quotes': data.quotes,
+              },
+              $setOnInsert: {
+                'data.settings': data.settings,
+                'data.bookings': data.bookings,
+                'data.shoots': data.shoots,
+                'data.payments': data.payments,
+                'data.documents': data.documents,
+                'data.expenses': data.expenses,
+                replays: [],
+              },
+              $inc: { revision: 1 },
+            },
+            { session, upsert: !workspace },
+          );
+          if (!update.matchedCount && !update.upsertedCount)
+            conflict('Workspace changed while saving.');
+          await c.workspaceAudit.insertOne(
+            {
+              actor: author.email,
+              category: 'business',
+              action: 'structuredEstimate.versionSaved',
+              operationId: body.requestId,
+              target: key,
+              timestamp: savedAt,
+              result: 'success',
+            },
+            { session },
+          );
+          return { id: key, version };
+        },
+        authorize,
+      ),
     );
   });
 

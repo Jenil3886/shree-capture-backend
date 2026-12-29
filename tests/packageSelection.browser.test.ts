@@ -254,7 +254,7 @@ test(
             .getPropertyValue('--surface')
             .trim(),
         ),
-        '32 32 32',
+        '28 28 28',
       );
       assert.equal(await all.isVisible(), true);
       await all.check();
