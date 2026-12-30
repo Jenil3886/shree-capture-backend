@@ -50,6 +50,7 @@ test(
       const page = await browser.newPage({
         viewport: { width, height: 940 },
         colorScheme: theme,
+        hasTouch: true,
         serviceWorkers: 'block',
       });
       page.setDefaultTimeout(12_000);
@@ -135,42 +136,133 @@ test(
       email: 'owner@example.test',
     });
     async function confirm() {
-      const dialog = owner.getByRole('dialog');
+      const dialog = owner
+        .getByRole('form', { name: 'Review changes' })
+        .or(owner.getByRole('dialog', { name: 'Enable Studio access' }));
       await dialog.getByLabel('Current password').fill(password);
       await dialog
         .getByRole('button', { name: 'Confirm', exact: true })
         .click();
       await dialog.waitFor({ state: 'hidden' });
     }
+    await t.test(
+      'Role plans survive ordinary edits and require separate Owner confirmation for access',
+      async () => {
+        const email = 'planned@combined.example.test';
+        await owner.getByRole('button', { name: 'Add Team Member' }).click();
+        const form = owner.getByRole('dialog', {
+          name: /Add Team Member|Edit team member|Invite User/,
+        });
+        await form.locator('input[name=name]').fill('Planned crew');
+        await form.locator('input[name=email]').fill(email);
+        await owner.getByRole('button', { name: 'Choose roles' }).click();
+        for (const name of ['Photographer', 'Video Editor'])
+          await form.getByRole('checkbox', { name, exact: true }).check();
+        await owner.keyboard.press('Escape');
+        assert.equal(
+          await form
+            .getByRole('checkbox', { name: 'Enable Studio access' })
+            .isChecked(),
+          false,
+        );
+        await screenshot(owner, 'create-profile');
+        await form.getByRole('button', { name: 'Save member' }).click();
+        await owner.getByText('Profile only', { exact: true }).waitFor();
+        const id = owner.url().split('/').pop()!;
+        assert.equal(await c.users.countDocuments({ memberId: id }), 0);
+        assert.equal(
+          await c.workspaceInvitations.countDocuments({ memberId: id }),
+          0,
+        );
+        await owner.getByRole('button', { name: 'Edit Profile' }).click();
+        assert.equal(
+          await form.getByText('Studio Role', { exact: true }).count(),
+          0,
+        );
+        await form.locator('input[name=phone]').fill('1234567890');
+        await form.getByRole('button', { name: 'Save changes' }).click();
+        await form.waitFor({ state: 'hidden' });
+        await owner.reload();
+        await owner.getByText('Video Editor', { exact: true }).waitFor();
+        await owner.getByText('Manage Roles & Access', { exact: true }).click();
+        await owner
+          .getByRole('button', { name: 'Remove role Video Editor' })
+          .click();
+        await owner
+          .getByRole('button', { name: 'Save without access' })
+          .click();
+        await owner.getByText('Assigned Roles', { exact: true }).waitFor();
+        await owner.reload();
+        await owner.getByText('Manage Roles & Access', { exact: true }).click();
+        await owner.getByRole('button', { name: 'Choose roles' }).click();
+        assert.ok(
+          await owner
+            .getByRole('checkbox', { name: 'Photographer', exact: true })
+            .isChecked(),
+        );
+        assert.ok(
+          !(await owner
+            .getByRole('checkbox', { name: 'Video Editor', exact: true })
+            .isChecked()),
+        );
+        await owner.keyboard.press('Escape');
+        assert.ok(!mailbox.has(email));
+        await owner.getByRole('button', { name: 'Review Changes' }).click();
+        await confirm();
+        await owner.getByText('Invitation pending', { exact: true }).waitFor();
+        assert.ok(mailbox.get(email));
+        await owner.goto(origin + '/team');
+        await owner.getByRole('button', { name: 'Invite User' }).click();
+        await form.locator('input[name=name]').fill('New crew');
+        await form
+          .locator('input[name=email]')
+          .fill('new@combined.example.test');
+        assert.ok(
+          await form
+            .getByRole('checkbox', { name: 'Enable Studio access' })
+            .isChecked(),
+        );
+        await owner.getByRole('button', { name: 'Choose roles' }).click();
+        await owner
+          .getByRole('checkbox', { name: 'Cinematographer', exact: true })
+          .check();
+        await owner.keyboard.press('Escape');
+        await form.getByRole('region', { name: 'Sidebar preview' }).waitFor();
+
+        await form.getByRole('button', { name: 'Review & Save' }).click();
+        await confirm();
+        await owner.getByText('Invitation pending', { exact: true }).waitFor();
+        assert.ok(mailbox.has('new@combined.example.test'));
+      },
+    );
     for (const [name, base, ...extras] of [
-      ['Prince', 'co-owner', 'Cinematographer', 'Video Editor'],
-      ['Darshan', 'co-owner', 'Photographer'],
-      ['Hybrid', 'photographer', 'Video Editor'],
-      ['Accountant', 'accountant'],
-      ['Freelancer', 'freelancer'],
+      ['Prince', 'Co-owner', 'Cinematographer', 'Video Editor'],
+      ['Darshan', 'Co-owner', 'Photographer'],
+      ['Hybrid', 'Photographer', 'Video Editor'],
+      ['Accountant', 'Accountant'],
+      ['Freelancer', 'Freelancer'],
     ]) {
       const email = name.toLowerCase() + '@combined.example.test';
       const id = await person(name, email);
       await owner.goto(origin + '/team-members/' + id);
-      await owner
-        .getByText('No linked account · Manage access', { exact: true })
-        .click();
-      await owner
-        .getByLabel('Studio access role')
-        .selectOption('template/' + base);
+      await owner.getByText('Manage Roles & Access', { exact: true }).click();
+      await owner.getByRole('button', { name: 'Choose roles' }).click();
+      await owner.getByRole('checkbox', { name: base, exact: true }).check();
       for (const extra of extras)
         await owner.getByRole('checkbox', { name: extra, exact: true }).check();
+      await owner.keyboard.press('Escape');
       const preview = owner.getByRole('region', { name: 'Sidebar preview' });
       await preview.scrollIntoViewIfNeeded();
+      await preview.getByText('Studio sidebar preview').click();
       const links = await preview.locator('li').allTextContents();
       if (name === 'Prince') {
         await owner
-          .getByText('Additional responsibilities', { exact: true })
+          .getByText('Roles & Responsibilities', { exact: true })
           .scrollIntoViewIfNeeded();
         for (const width of [390, 768, 1440]) {
           await owner.setViewportSize({ width, height: 940 });
           await owner
-            .getByText('Additional responsibilities', { exact: true })
+            .getByText('Roles & Responsibilities', { exact: true })
             .evaluate((e) => e.scrollIntoView());
           assert.ok(
             await owner.evaluate(
@@ -180,7 +272,7 @@ test(
           await screenshot(owner, 'prince-preview-' + width);
         }
       }
-      await owner.getByRole('button', { name: 'Enable Studio access' }).click();
+      await owner.getByRole('button', { name: 'Review Changes' }).click();
       await confirm();
       await owner.getByText('Invitation pending', { exact: true }).waitFor();
       const page = await pageFor(1440, name === 'Darshan' ? 'dark' : 'light');
@@ -203,12 +295,237 @@ test(
         (await page.request.get(api + 'team/access-roles')).status(),
         403,
       );
+      assert.equal(
+        (
+          await page.request.put(api + 'members/' + id + '/responsibilities', {
+            headers: { origin },
+            data: {
+              revision: 1,
+              responsibilities: { templates: ['co-owner'] },
+            },
+          })
+        ).status(),
+        403,
+      );
       const dashboard = await page.request.get(api + 'my-work');
       assert.equal(dashboard.status(), 200);
       const work = await dashboard.json();
       assert.deepEqual(work.tasks, []);
       assert.deepEqual(work.payments, name === 'Freelancer' ? null : []);
       people.set(name, { page, id, email });
+    }
+    for (const theme of ['light', 'dark'] as const) {
+      const view = await pageFor(1440, theme);
+      await signIn(
+        view,
+        'owner@example.test',
+        '/team-members/' + people.get('Prince')!.id,
+      );
+      const manage = view.getByRole('button', {
+        name: 'Manage Roles & Access',
+      });
+      await manage.waitFor();
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await view.setViewportSize({ width, height: 940 });
+        await view
+          .getByText('Assigned Roles', { exact: true })
+          .evaluate((el) => el.scrollIntoView({ block: 'center' }));
+        await screenshot(view, 'overview-' + theme + '-' + width);
+        await manage.click();
+        await view
+          .getByText('Roles & Responsibilities', { exact: true })
+          .evaluate((e) => e.scrollIntoView({ block: 'center' }));
+        assert.ok(
+          await view.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth + 1,
+          ),
+        );
+        assert.equal(await view.getByRole('dialog').count(), 0);
+        const editor = view.getByRole('region', {
+          name: 'Manage Roles & Access',
+        });
+        assert.ok(
+          await editor.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+        );
+        await editor
+          .getByRole('button', { name: 'Choose roles' })
+          .press('ArrowDown');
+        await view.getByLabel('Search roles').fill('video');
+        assert.ok(
+          await view
+            .getByRole('checkbox', { name: 'Video Editor', exact: true })
+            .isChecked(),
+        );
+        await screenshot(view, 'picker-' + theme + '-' + width);
+        await view.keyboard.press('Escape');
+        await editor.evaluate((e) => e.scrollIntoView({ block: 'center' }));
+        await screenshot(view, 'editor-' + theme + '-' + width);
+        if (width === 390 || width === 1440) {
+          await editor
+            .getByRole('button', { name: 'Remove role Video Editor' })
+            .click();
+          await editor.getByRole('button', { name: 'Review Changes' }).click();
+          await editor.getByLabel('Current password').waitFor();
+          assert.equal(await view.getByRole('dialog').count(), 0);
+          await screenshot(view, 'review-' + theme + '-' + width);
+          await editor.getByRole('button', { name: 'Back to editing' }).click();
+          await editor.getByRole('button', { name: 'Choose roles' }).click();
+          await view
+            .getByRole('checkbox', { name: 'Video Editor', exact: true })
+            .check();
+          await view.keyboard.press('Escape');
+        }
+        {
+          const metrics = async () =>
+            view.evaluate(() => {
+              const title = Array.from(
+                document.querySelectorAll('strong'),
+              ).find((e) => e.textContent === 'Roles & Responsibilities')!;
+
+              const box = title.closest('.iam-editor')!;
+              return {
+                height: Math.round(box!.scrollHeight),
+                scroll: Math.max(0, Math.round(box.scrollHeight - innerHeight)),
+                visibleChecks: Array.from(
+                  document.querySelectorAll('input[type=checkbox]'),
+                ).filter((e) => e.checkVisibility()).length,
+              };
+            });
+          const ordinary = await metrics();
+          const advanced = view.getByText('Customize individual permissions', {
+            exact: true,
+          });
+          await advanced.click();
+          await view
+            .getByLabel('Search permissions')
+            .evaluate((e) => e.scrollIntoView({ block: 'center' }));
+          await editor
+            .locator('.iam-advanced')
+            .evaluate((e) => e.scrollIntoView({ block: 'start' }));
+          await screenshot(view, 'customize-' + theme + '-' + width);
+          assert.ok(
+            await editor
+              .getByRole('checkbox', { name: /View estimate pricing/ })
+              .isVisible(),
+          );
+          assert.ok(
+            await editor
+              .getByRole('checkbox', { name: /Refund a receipt/ })
+              .isVisible(),
+          );
+          const layout = await editor.evaluate((root) => {
+            const cards = Array.from(root.querySelectorAll('.iam-rows')).find(
+              (group) => group.childElementCount > 1,
+            )!.children;
+            const bar = root
+              .querySelector('.iam-save')!
+              .getBoundingClientRect();
+            const nav = document
+              .querySelector('.studio-tabs')!
+              .getBoundingClientRect();
+            return {
+              columns:
+                cards[0].getBoundingClientRect().top ===
+                cards[1].getBoundingClientRect().top
+                  ? 2
+                  : 1,
+              visible:
+                bar.top >= 0 && bar.bottom <= innerHeight - nav.height + 1,
+              nested: Array.from(root.querySelectorAll('*')).some(
+                (el) =>
+                  el.clientHeight > 0 &&
+                  el.scrollHeight > el.clientHeight + 2 &&
+                  ['auto', 'scroll'].includes(getComputedStyle(el).overflowY) &&
+                  !el.closest('[popover]'),
+              ),
+            };
+          });
+          assert.deepEqual(layout, {
+            columns: width >= 1024 ? 2 : 1,
+            visible: true,
+            nested: false,
+          });
+          await editor
+            .getByRole('group', { name: 'Estimates permissions' })
+            .evaluate((e) => e.scrollIntoView({ block: 'center' }));
+          await screenshot(view, 'modules-' + theme + '-' + width);
+          const scopes = editor.getByRole('radiogroup', {
+            name: 'Estimates record scope',
+          });
+          const radios = scopes.getByRole('radio');
+          assert.equal(await radios.count(), 3);
+          const allRecords = scopes.getByRole('radio', {
+            name: 'All records',
+            exact: true,
+          });
+          await allRecords.focus();
+          assert.ok(await allRecords.isChecked());
+          assert.equal(await scopes.locator('input:checked').count(), 1);
+          assert.ok(
+            await scopes.evaluate((e) => e.scrollWidth <= e.clientWidth),
+          );
+          const expanded = await metrics();
+          assert.ok(
+            await editor.evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+          );
+          await editor.getByLabel('Filter permissions').tap();
+          const option = editor.getByRole('option', {
+            name: 'Sensitive permissions',
+          });
+          await option.waitFor();
+          assert.ok(
+            await option.evaluate((e) => {
+              const b = e.closest('[popover]')!.getBoundingClientRect();
+              return (
+                b.x >= 0 &&
+                b.right <= innerWidth + 1 &&
+                b.top >= 0 &&
+                b.bottom <= innerHeight + 1
+              );
+            }),
+          );
+          await option.tap();
+          await editor
+            .getByRole('group', { name: 'Payments permissions', exact: true })
+            .waitFor();
+          await editor.getByLabel('Filter permissions').click();
+          await editor.getByRole('option', { name: 'All modules' }).click();
+          if (width === 1440) {
+            await editor
+              .getByRole('checkbox', { name: /View estimate pricing/ })
+              .evaluate((e) => e.scrollIntoView({ block: 'center' }));
+            await screenshot(view, 'actions-' + theme);
+          }
+          if (artifacts)
+            await writeFile(
+              join(artifacts, 'metrics-' + theme + '-' + width + '.json'),
+              JSON.stringify({ ordinary, expanded }),
+            );
+          await advanced.click();
+        }
+        if (width === 390) {
+          await editor.getByRole('button', { name: 'Choose roles' }).tap();
+          await view.getByLabel('Search roles').fill('photo');
+          await view
+            .getByRole('checkbox', { name: 'Photographer', exact: true })
+            .tap();
+          await view.getByRole('button', { name: 'Done', exact: true }).tap();
+          await editor
+            .getByRole('button', { name: 'Remove role Photographer' })
+            .waitFor();
+          await editor
+            .getByRole('button', { name: 'Cancel', exact: true })
+            .tap();
+          await view
+            .getByRole('alert')
+            .getByRole('button', { name: /discard/i })
+            .tap();
+        } else
+          await editor
+            .getByRole('button', { name: 'Cancel', exact: true })
+            .click();
+      }
+      await view.close();
     }
     async function denied(
       page: typeof owner,
@@ -659,13 +976,33 @@ test(
       localStorage.setItem('studio-appearance', 'dark'),
     );
     await owner.goto(origin + '/team-members/' + prince.id);
-    await owner.getByText('Manage access role', { exact: true }).click();
+    await owner.getByText('Manage Roles & Access', { exact: true }).click();
     await owner
       .getByText('Customize individual permissions', { exact: true })
       .click();
     await owner.getByLabel('Search permissions').fill('Website Photos');
-    await owner.getByLabel('Website Photos record scope').selectOption('none');
+    await owner
+      .getByLabel('Website Photos record scope')
+      .getByRole('radio', { name: 'No access', exact: true })
+      .check();
+    await owner.getByLabel('Filter permissions').click();
+    await owner.getByRole('option', { name: 'Customized' }).click();
+
+    await owner
+      .getByRole('button', {
+        name: 'Restore Website Photos defaults',
+        exact: true,
+      })
+      .click();
+    await owner.getByText('No matching permissions.').waitFor();
+    await owner.getByLabel('Filter permissions').click();
+    await owner.getByRole('option', { name: 'All modules' }).click();
+    await owner
+      .getByLabel('Website Photos record scope')
+      .getByRole('radio', { name: 'No access', exact: true })
+      .check();
     await owner.getByLabel('Search permissions').fill('Payments');
+
     await owner
       .getByRole('checkbox', { name: /refund/i })
       .first()
@@ -674,15 +1011,15 @@ test(
       .getByText('Customize individual permissions', { exact: true })
       .click();
     await owner
-      .getByRole('checkbox', { name: 'Video Editor', exact: true })
-      .uncheck();
+      .getByRole('button', { name: 'Remove role Video Editor' })
+      .click();
     await owner
-      .getByText('Additional responsibilities', { exact: true })
+      .getByText('Roles & Responsibilities', { exact: true })
       .evaluate((e) => e.scrollIntoView());
     for (const width of [390, 768, 1440]) {
       await owner.setViewportSize({ width, height: 940 });
       await owner
-        .getByText('Additional responsibilities', { exact: true })
+        .getByText('Roles & Responsibilities', { exact: true })
         .evaluate((e) => e.scrollIntoView());
       assert.ok(
         await owner.evaluate(
@@ -691,7 +1028,16 @@ test(
       );
       await screenshot(owner, 'prince-individual-' + width);
     }
-    await owner.getByRole('button', { name: 'Change access role' }).click();
+    await owner.getByRole('button', { name: 'Review Changes' }).click();
+    assert.equal(await owner.getByRole('dialog').count(), 0);
+    await owner.getByRole('button', { name: 'Back to editing' }).click();
+    await owner.getByText('Availability', { exact: true }).click();
+    await owner.getByRole('button', { name: 'Keep editing' }).click();
+    await owner.getByRole('link', { name: /← Team Members/ }).click();
+    await owner.getByRole('button', { name: 'Keep editing' }).click();
+    await owner.getByRole('button', { name: 'Review Changes' }).click();
+    await owner.getByText(/Permission changes/).waitFor();
+    await screenshot(owner, 'review-changes');
     await confirm();
     assert.equal(
       (await prince.page.request.get(api + 'session')).status(),
@@ -726,15 +1072,18 @@ test(
     assert.equal(darshan.access.media.scope, 'all');
     assert.ok(!darshan.access.payments.refund);
     await owner.goto(origin + '/team-members/' + prince.id);
-    await owner.getByText('Manage access role', { exact: true }).click();
+    await owner.getByText('Manage Roles & Access', { exact: true }).click();
+    await owner.getByText(/Individual changes/).click();
     await owner
       .getByRole('button', { name: 'Restore Website Photos defaults' })
       .waitFor();
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
     assert.ok(
       !(await owner
         .getByRole('checkbox', { name: 'Video Editor', exact: true })
         .isChecked()),
     );
+    await owner.keyboard.press('Escape');
     const target = people.get('Hybrid')!;
     const summaryOnly = await owner.request.post(
       api + 'team/access-roles/assign/' + target.email,
@@ -811,6 +1160,38 @@ test(
       200,
     );
     await owner.goto(origin + '/team');
+    await owner
+      .getByRole('button', { name: 'Actions for ' + target.email, exact: true })
+      .click();
+    await owner.getByRole('button', { name: 'Manage Roles & Access' }).click();
+    await owner.waitForURL(origin + '/team-members/' + target.id);
+    await owner
+      .getByRole('region', { name: 'Manage Roles & Access' })
+      .waitFor();
+    assert.equal(await owner.getByRole('dialog').count(), 0);
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
+    assert.ok(
+      await owner
+        .getByRole('checkbox', { name: 'Studio production' })
+        .isChecked(),
+    );
+    assert.ok(
+      await owner
+        .getByRole('checkbox', { name: 'Video Editor', exact: true })
+        .isChecked(),
+    );
+    await owner.keyboard.press('Escape');
+    await owner
+      .getByRole('button', { name: 'Remove role Studio production' })
+      .click();
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
+    await owner.getByRole('checkbox', { name: 'Studio production' }).check();
+    await owner.keyboard.press('Escape');
+    await owner.getByText(/Individual changes/).click();
+    await owner
+      .getByRole('button', { name: 'Restore Clients defaults' })
+      .waitFor();
+    await owner.goto(origin + '/team');
     await owner.getByRole('button', { name: 'Roles', exact: true }).click();
     await owner
       .locator('li')
@@ -820,9 +1201,12 @@ test(
     const editor = owner.getByRole('dialog', { name: 'Edit role' });
     for (const label of ['Website Photos', 'Editing & Delivery', 'Expenses']) {
       await editor.getByLabel('Search permissions').fill(label);
-      await editor.getByLabel(label + ' record scope').selectOption('none');
+      await editor
+        .getByLabel(label + ' record scope')
+        .getByRole('radio', { name: 'No access', exact: true })
+        .check();
     }
-    await editor.getByRole('button', { name: 'Save role' }).click();
+    await editor.getByRole('button', { name: 'Review & Save' }).click();
     const review = owner.getByRole('dialog', {
       name: 'Review shared role changes',
     });

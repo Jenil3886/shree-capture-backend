@@ -1,3 +1,4 @@
+import { templateRole, isTemplateRole } from './iamTemplates.js';
 import {
   catalogueRoutes,
   validateCatalogue,
@@ -31,6 +32,18 @@ const tags = z
   .array(z.string().trim().min(1).max(64))
   .max(30)
   .transform((values) => [...new Set(values)]);
+// Planning metadata only. Neither authentication nor invitation issuance reads this field.
+const responsibilities = z.strictObject({
+  templates: z
+    .array(z.string().max(64))
+    .max(8)
+    .refine(
+      (ids) =>
+        new Set(ids).size === ids.length &&
+        ids.every((id) => !!templateRole(id)),
+    ),
+  roleId: z.uuid().optional(),
+});
 const details = z.strictObject({
   name: z.string().trim().min(1).max(300),
   type: z.enum(kinds),
@@ -41,6 +54,7 @@ const details = z.strictObject({
     .regex(/^[+0-9() .-]*$/),
   email: z.union([z.email().max(254), z.literal('')]),
   joined: z.union([date, z.literal('')]),
+  responsibilities: responsibilities.optional(),
   studioRole: z.string().max(64).optional(),
   roles: tags,
   skills: tags,
@@ -211,6 +225,19 @@ export function memberRoutes(
     workspaceInvitations,
   } = collections;
   const router = Router();
+  async function checkPlan(plan: z.infer<typeof responsibilities>) {
+    if (
+      plan.roleId &&
+      (isTemplateRole(plan.roleId) ||
+        !(await collections.accessRoles.findOne({
+          _id: plan.roleId,
+          kind: 'role',
+          archived: false,
+          personal: { $exists: false },
+        })))
+    )
+      throw new WorkspaceError(422, 'Choose an active shared role.');
+  }
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const actor = res.locals.workspaceActor;
@@ -523,6 +550,7 @@ export function memberRoutes(
       ...(owner && {
         revision: p.revision,
         notes: p.notes,
+        responsibilities: p.responsibilities,
         editorSlot: m.role === 'Editor',
         canEnableEditor: m.role === 'Freelancer',
         account: account && {
@@ -535,6 +563,7 @@ export function memberRoutes(
         },
         invitation: invitation && {
           id: invitation._id,
+          accessRoleId: invitation.accessRoleId,
           email: invitation.email,
           role: invitation.role,
           roleName: roleName ?? workspaceRoleNames[invitation.role],
@@ -563,6 +592,14 @@ export function memberRoutes(
         403,
         'Owner-controlled member fields cannot be set.',
       );
+    if (fields.responsibilities) {
+      if (res.locals.workspaceActor.role !== 'owner')
+        throw new WorkspaceError(
+          403,
+          'Only the Owner can plan responsibilities.',
+        );
+      await checkPlan(fields.responsibilities);
+    }
     if (revision) throw new WorkspaceError(409, 'Invalid new member revision.');
     const image = photo ? await thumbnail(photo) : '';
     const id = randomUUID();
@@ -651,6 +688,8 @@ export function memberRoutes(
       );
     const id = req.params.id;
     const { revision, photo, editorSlot, ...input } = parsed.data;
+    if (input.responsibilities)
+      throw new WorkspaceError(403, 'Use Manage Roles & Access.');
     const custom = res.locals.workspaceActor.role === 'custom';
     if (
       custom &&
@@ -776,7 +815,14 @@ export function memberRoutes(
         );
         await teamMembers.replaceOne(
           { _id: id },
-          { ...fields, revision: revision + 1, photo: image ?? old.photo },
+          {
+            ...fields,
+            ...(old.responsibilities && {
+              responsibilities: old.responsibilities,
+            }),
+            revision: revision + 1,
+            photo: image ?? old.photo,
+          },
           { upsert: true, session },
         );
         if (actor)
@@ -795,7 +841,37 @@ export function memberRoutes(
     );
     res.json({ id });
   });
-  // Editor access is managed exclusively by the existing Team & Access flow.
+  // Saving a plan never writes to users, invitations or access roles.
+  router.put('/:id/responsibilities', async (req, res) => {
+    if (res.locals.workspaceActor.role !== 'owner')
+      throw new WorkspaceError(403, 'Owner required.');
+    const parsed = z
+      .strictObject({ revision: z.int().nonnegative(), responsibilities })
+      .safeParse(req.body);
+    if (!parsed.success)
+      throw new WorkspaceError(422, 'Check responsibilities.');
+    const { revision, responsibilities: plan } = parsed.data;
+    await checkPlan(plan);
+    const id = req.params.id;
+    if (
+      (await users.findOne({ memberId: id })) ||
+      (await workspaceInvitations.findOne({
+        memberId: id,
+        status: { $in: ['pending', 'expired'] },
+      }))
+    )
+      throw new WorkspaceError(409, 'Review current Studio access first.');
+    const result = await teamMembers.updateOne(
+      { _id: id, revision },
+      { $set: { responsibilities: plan }, $inc: { revision: 1 } },
+    );
+    if (!result.matchedCount)
+      throw new WorkspaceError(
+        409,
+        'Save the profile first or reload to review changes.',
+      );
+    res.json({ id });
+  });
   router.post('/:id/access', async (req, res) => {
     const { email: actor, role: actorRole } = res.locals.workspaceActor;
     if (actorRole !== 'owner')

@@ -191,7 +191,7 @@ export function iamRoleRoutes(
     next();
   });
   router.get('/', async (_req, res) => {
-    const [roles, counts] = await Promise.all([
+    const [roles, counts, invitations] = await Promise.all([
       c.accessRoles.find({}).sort({ name: 1, _id: 1 }).toArray(),
       c.users
         .aggregate<{ _id: string; count: number }>([
@@ -199,6 +199,10 @@ export function iamRoleRoutes(
           { $group: { _id: '$accessRoleId', count: { $sum: 1 } } },
         ])
         .toArray(),
+      c.workspaceInvitations.distinct('accessRoleId', {
+        status: { $in: ['pending', 'expired'] },
+        role: 'custom',
+      }),
     ]);
     const countByRole = new Map(counts.map(({ _id, count }) => [_id, count]));
     for (const role of roles) {
@@ -211,7 +215,12 @@ export function iamRoleRoutes(
     }
     res.json({
       roles: roles
-        .filter((r) => !r.personal || countByRole.has(r._id))
+        .filter(
+          (r) =>
+            !r.personal ||
+            countByRole.has(r._id) ||
+            invitations.includes(r._id),
+        )
         .map((role) => ({
           ...role,
           protected: !!role.personal || isTemplateRole(role._id),

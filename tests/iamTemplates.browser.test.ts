@@ -245,40 +245,40 @@ test(
         }
 
         await owner.goto(origin + '/team-members/' + id);
+        await owner.getByText('Manage Roles & Access', { exact: true }).click();
+
+        await owner.getByRole('button', { name: 'Choose roles' }).click();
         await owner
-          .getByText('No linked account · Manage access', { exact: true })
-          .click();
-        const select = owner.getByLabel('Studio access role');
-        await select
-          .locator('option[value="template/' + template + '"]')
-          .waitFor({ state: 'attached' });
+          .getByRole('checkbox', {
+            name: template === 'custom' ? 'Custom Role' : name,
+            exact: true,
+          })
+          .check();
+        await owner.keyboard.press('Escape');
         if (template === 'co-owner') {
-          await owner.getByRole('button', { name: 'Use Co-owner' }).click();
           await owner
             .getByRole('region', { name: 'Sidebar preview' })
             .scrollIntoViewIfNeeded();
           await screenshot(owner, 'co-owner-onboarding-light-1440');
-        } else {
-          await select.selectOption('template/' + template);
         }
         if (template === 'custom') {
           await owner.getByLabel('Custom role name').fill(name);
           await owner.getByLabel('Search permissions').fill('Calendar');
           await owner
             .getByLabel('Calendar record scope')
-            .selectOption('assigned');
+            .getByRole('radio', { name: 'Assigned work', exact: true })
+            .check();
           await owner.getByRole('button', { name: 'Preview access' }).click();
         }
+        await owner
+          .getByText('Studio sidebar preview', { exact: true })
+          .click();
         const expectedNavigation = await owner
           .getByRole('region', { name: 'Sidebar preview' })
           .locator('li')
           .allTextContents();
-        await owner
-          .getByRole('button', { name: 'Enable Studio access' })
-          .click();
-        const confirm = owner.getByRole('dialog', {
-          name: 'Enable Studio access',
-        });
+        await owner.getByRole('button', { name: 'Review Changes' }).click();
+        const confirm = owner.getByRole('form', { name: 'Review changes' });
         await confirm.getByLabel('Current password').fill(password);
         await confirm
           .getByRole('button', { name: 'Confirm', exact: true })
@@ -286,7 +286,7 @@ test(
         await owner.getByText('Invitation pending', { exact: true }).waitFor();
         await owner.getByText(/Accepted by the email provider/).waitFor();
         assert.equal(
-          await owner.getByText('No linked account · Manage access').count(),
+          await owner.getByRole('button', { name: 'Review Changes' }).count(),
           0,
         );
         assert.ok(mailbox.get(email));
@@ -596,17 +596,21 @@ test(
     await signIn(live, manager.email, '/assignments');
     await live.getByRole('navigation', { name: 'Studio navigation' }).waitFor();
     await owner.goto(origin + '/team-members/' + manager.id);
-    await owner.getByText('Manage access role', { exact: true }).click();
+    await owner.getByText('Manage Roles & Access', { exact: true }).click();
     await owner
-      .getByLabel('Access role or template')
-      .selectOption('template/freelancer');
-    await owner.getByRole('button', { name: 'Change access role' }).click();
-    const change = owner.getByRole('dialog');
+      .getByRole('button', { name: 'Remove role Studio Manager' })
+      .click();
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
+    await owner
+      .getByRole('checkbox', { name: 'Freelancer', exact: true })
+      .check();
+    await owner.keyboard.press('Escape');
+    await owner.getByRole('button', { name: 'Review Changes' }).click();
+    const change = owner.getByRole('form', { name: 'Review changes' });
     await change.getByLabel('Current password').fill(password);
     await change.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await owner
-      .getByText(manager.email + ' · Freelancer · Activated', { exact: true })
-      .waitFor();
+    await owner.getByText('Assigned Roles', { exact: true }).waitFor();
+    await owner.getByText('Freelancer', { exact: true }).waitFor();
     assert.equal(
       (await live.request.get(origin + '/api/workspace/session')).status(),
       401,
@@ -729,11 +733,15 @@ test(
       },
     );
     await owner.goto(origin + '/team-members/' + pendingId);
+    await owner.getByText('Manage Roles & Access', { exact: true }).click();
+
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
     await owner
-      .getByText('No linked account · Manage access', { exact: true })
-      .click();
+      .getByRole('checkbox', { name: 'Team Member', exact: true })
+      .check();
+    await owner.keyboard.press('Escape');
     failDelivery = true;
-    await owner.getByRole('button', { name: 'Enable Studio access' }).click();
+    await owner.getByRole('button', { name: 'Review Changes' }).click();
     await owner.getByLabel('Current password', { exact: true }).fill(password);
     await owner.getByRole('button', { name: 'Confirm', exact: true }).click();
     await owner.getByText(/^Delivery failed · Expires/).waitFor();
@@ -743,18 +751,20 @@ test(
       .getByText(/^Accepted by the email provider · Expires/)
       .waitFor();
     const old = mailbox.get(pendingEmail);
-    await owner.getByRole('button', { name: 'Change invitation role' }).click();
+    await owner.getByRole('button', { name: 'Manage Roles & Access' }).click();
     await owner
-      .getByLabel('Studio access role')
-      .selectOption('template/photographer');
-    await owner
-      .getByRole('button', { name: 'Review and replace invitation' })
+      .getByRole('button', { name: 'Remove role Team Member' })
       .click();
+    await owner.getByRole('button', { name: 'Choose roles' }).click();
+    await owner
+      .getByRole('checkbox', { name: 'Photographer', exact: true })
+      .check();
+    await owner.keyboard.press('Escape');
+    await owner.getByRole('button', { name: 'Review Changes' }).click();
     await owner.getByLabel('Current password', { exact: true }).fill(password);
     await owner.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await owner
-      .getByText(pendingEmail + ' · Photographer', { exact: true })
-      .waitFor();
+    await owner.getByText('Assigned Roles', { exact: true }).waitFor();
+    await owner.getByText('Photographer', { exact: true }).waitFor();
     assert.notEqual(mailbox.get(pendingEmail), old);
     const retired = await owner.request.post(
       origin + '/api/workspace/access/invite/verify',

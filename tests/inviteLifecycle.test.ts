@@ -229,6 +229,9 @@ test(
         );
         await page.screenshot({ path: '../output/iam/team-' + width + '.png' });
         await page.getByRole('button', { name: 'Invite User' }).click();
+        await page
+          .getByRole('button', { name: 'Invite without a profile' })
+          .click();
         await page.getByRole('dialog').waitFor();
         await page.screenshot({
           path: '../output/iam/invite-' + width + '.png',

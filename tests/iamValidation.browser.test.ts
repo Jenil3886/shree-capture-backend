@@ -1,3 +1,4 @@
+import { permissionInventory } from '../server/iamRecords.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -101,6 +102,11 @@ test(
       await page.locator('input[name=password]').fill(password);
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await page.getByRole('heading', { name: 'Team & Access' }).waitFor();
+      for (const filter of ['Filter by role', 'Filter by status']) {
+        await page.getByLabel(filter).click();
+        await page.getByRole('option').first().waitFor();
+        await page.keyboard.press('Escape');
+      }
       const restrictedRow = page.getByRole('row').filter({ hasText: email });
       await restrictedRow
         .getByText(baseline ? 'Custom role' : 'Restricted review', {
@@ -162,8 +168,150 @@ test(
       await tabbar.getByRole('button', { name: 'Roles', exact: true }).click();
       await page.getByRole('button', { name: 'New role' }).click();
       const editor = page.getByRole('dialog', { name: 'New role' });
+      for (const filter of [
+        'Enabled',
+        'No access',
+        'Financial records',
+        'Customized',
+        'All modules',
+      ]) {
+        await editor.getByLabel('Filter permissions').click();
+        await editor.getByRole('option', { name: filter, exact: true }).click();
+      }
+      for (const module of await editor
+        .getByRole('radiogroup', { name: / record scope$/ })
+        .all()) {
+        assert.equal(
+          await module
+            .getByRole('radio', { name: 'No access', exact: true })
+            .count(),
+          1,
+        );
+        assert.equal(await module.locator('input:checked').count(), 1);
+      }
+      if (theme === 'light') {
+        // Check the dependency graph exposed by the actual backend inventory.
+        for (const module of permissionInventory) {
+          if (!('actions' in module)) continue;
+          const actions: readonly {
+            key: string;
+            requires?: string;
+            requiresModule?: string;
+            requiresModuleAction?: string;
+          }[] = module.actions;
+          const dependencies = actions.map(
+            (a) =>
+              a.requires ??
+              (a.key === 'edit' &&
+              ['assignments', 'delivery'].includes(module.key)
+                ? 'details'
+                : undefined),
+          );
+          if (
+            !dependencies.some(Boolean) &&
+            !actions.some((a) => a.requiresModule)
+          )
+            continue;
+          await editor
+            .getByLabel(module.label + ' record scope', { exact: true })
+            .getByRole('radio', { name: 'All records', exact: true })
+            .check();
+          const toggle = editor.getByRole('button', {
+            name: 'Actions for ' + module.label,
+            exact: true,
+          });
+          await toggle.click();
+          const checks = editor.locator(
+            '.iam-checks > div input[type=checkbox]',
+          );
+          assert.equal(await checks.count(), actions.length);
+          const selectAll = editor.getByRole('button', {
+            name: 'Select all for this scope',
+          });
+          await selectAll.click();
+          for (const [index, action] of actions.entries()) {
+            if (action.requiresModule)
+              assert.ok(
+                await checks.nth(index).isDisabled(),
+                module.label + ' ' + action.key,
+              );
+          }
+          if (actions.some((a) => a.requiresModule)) {
+            await editor
+              .getByLabel('Clients record scope')
+              .getByRole('radio', { name: 'All records', exact: true })
+              .check();
+            if (actions.some((a) => a.requiresModuleAction)) {
+              await editor
+                .getByRole('button', { name: 'Actions for Clients' })
+                .click();
+              await editor
+                .getByRole('checkbox', {
+                  name: 'Update contacts from estimates',
+                })
+                .check();
+              await editor
+                .getByRole('button', { name: 'Actions for Clients' })
+                .click();
+            }
+          }
+          for (const prerequisite of new Set(dependencies)) {
+            if (!prerequisite) continue;
+            await selectAll.click();
+            const required = checks.nth(
+              actions.findIndex((a) => a.key === prerequisite),
+            );
+            for (const [index, key] of dependencies.entries())
+              if (key === prerequisite)
+                assert.ok(
+                  await checks.nth(index).isChecked(),
+                  module.label + ' ' + actions[index].key,
+                );
+            await required.uncheck();
+            for (const [index, key] of dependencies.entries())
+              if (key === prerequisite) {
+                assert.ok(!(await checks.nth(index).isChecked()));
+                assert.ok(await checks.nth(index).isDisabled());
+              }
+          }
+          await toggle.click();
+          await editor.getByText('Bulk actions').click();
+          await editor
+            .getByRole('button', { name: 'Reset', exact: true })
+            .click();
+          await editor.getByText('Bulk actions').click();
+        }
+      }
+      await editor
+        .getByLabel('Estimates record scope')
+        .getByRole('radio', { name: 'All records', exact: true })
+        .check();
+      await editor
+        .getByRole('button', { name: 'Actions for Estimates' })
+        .click();
+      const create = editor.getByRole('checkbox', { name: /Create estimates/ });
+      assert.ok(await create.isDisabled());
+      await editor
+        .getByRole('checkbox', { name: /View estimate pricing/ })
+        .check();
+      assert.ok(await create.isDisabled());
+      await editor
+        .getByLabel('Clients record scope')
+        .getByRole('radio', { name: 'All records', exact: true })
+        .check();
+      await create.check();
+      await editor
+        .getByRole('checkbox', { name: /View estimate pricing/ })
+        .uncheck();
+      assert.ok(!(await create.isChecked()));
+      await editor.getByText('Bulk actions').click();
+      await editor.getByRole('button', { name: 'Reset', exact: true }).click();
+      await editor.getByText('Bulk actions').click();
       await editor.getByLabel('Search permissions').fill('Calendar');
-      await editor.getByLabel('Calendar record scope').selectOption('assigned');
+      await editor
+        .getByLabel('Calendar record scope')
+        .getByRole('radio', { name: 'Assigned work', exact: true })
+        .check();
       await editor
         .getByText(`1 ${baseline ? 'permissions' : 'permission'} selected`, {
           exact: true,
@@ -177,7 +325,7 @@ test(
         await page.setViewportSize({ width, height });
         const bounds = await editor.boundingBox();
         const footer = await editor
-          .getByRole('button', { name: 'Save role' })
+          .getByRole('button', { name: 'Review & Save' })
           .boundingBox();
         if (
           !bounds ||

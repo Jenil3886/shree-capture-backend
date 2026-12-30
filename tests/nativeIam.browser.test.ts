@@ -1300,15 +1300,23 @@ test(
     await preset
       .getByLabel('Name', { exact: true })
       .fill('Assigned Shoot preset');
+    await preset.getByText('Bulk actions').click();
     await preset.getByRole('button', { name: 'Select all modules' }).click();
     await preset.getByRole('button', { name: 'Clear all' }).click();
     await preset.getByText('0 permissions selected').waitFor();
-    await preset.getByLabel('Calendar record scope').selectOption('assigned');
+    await preset
+      .getByLabel('Calendar record scope')
+      .getByRole('radio', { name: 'Assigned work', exact: true })
+      .check();
     await preset
       .getByLabel('Work Assignments record scope')
-      .selectOption('own');
+      .getByRole('radio', { name: 'Own records', exact: true })
+      .check();
+    await preset
+      .getByRole('button', { name: 'Actions for Work Assignments' })
+      .click();
     await preset.getByLabel('Start and submit own shoot work').check();
-    await preset.getByRole('button', { name: 'Save preset' }).click();
+    await preset.getByRole('button', { name: 'Review & Save' }).click();
     await confirmRoleSave(owner, 'Save access definition');
     await owner.getByText('Assigned Shoot preset', { exact: true }).waitFor();
 
@@ -1324,16 +1332,20 @@ test(
     await roleEditor
       .getByLabel('Description')
       .fill('View assigned shoots and submit own work.');
+    await roleEditor.getByLabel('Apply preset').click();
+    await roleEditor.getByLabel('Filter options').fill('Assigned Shoot');
     await roleEditor
-      .getByLabel('Apply preset')
-      .selectOption({ label: 'Assigned Shoot preset' });
-    assert.equal(
-      await roleEditor.getByLabel('Calendar record scope').inputValue(),
-      'assigned',
+      .getByRole('option', { name: 'Assigned Shoot preset' })
+      .click();
+    assert.ok(
+      await roleEditor
+        .getByLabel('Calendar record scope')
+        .getByRole('radio', { name: 'Assigned work', exact: true })
+        .isChecked(),
     );
     await roleEditor.getByText('3 permissions selected').waitFor();
     await shot(owner, 'iam-role-editor-desktop-1440');
-    await roleEditor.getByRole('button', { name: 'Save role' }).click();
+    await roleEditor.getByRole('button', { name: 'Review & Save' }).click();
     await confirmRoleSave(owner, 'Save access definition');
     await owner
       .getByText('Synthetic operations viewer', { exact: true })
@@ -1368,7 +1380,7 @@ test(
     const mobileBounds = await mobileRole.boundingBox();
     assert.ok(mobileBounds && mobileBounds.width <= 390);
     await shot(mobileOwner, 'iam-role-editor-mobile-dark-390');
-    await mobileRole.getByRole('button', { name: 'Save role' }).click();
+    await mobileRole.getByRole('button', { name: 'Review & Save' }).click();
     await confirmRoleSave(mobileOwner, 'Save access definition');
     const copiedRole = mobileOwner
       .getByRole('listitem')
