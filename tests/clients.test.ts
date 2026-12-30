@@ -3,8 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { draft, fixture } from './crewFixture.js';
-import { netReceived, outstanding, toPaise } from '../server/workspaceModel.js';
-import { report } from '../server/billing.js';
+import { netReceived, outstanding, toPaise } from '../server/modules/workspace/workspaceModel.js';
+import { report } from '../server/modules/billing/billing.js';
 const enabled = { skip: !process.env.IAM_TEST_MONGODB_URI };
 test(
   'Client scope, literal search, deterministic cursors and least privilege',

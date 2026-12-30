@@ -4,10 +4,10 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { hashPassword } from '../server/password.js';
-import { createClientEnquiryPilot } from '../server/clientEnquiryPilot.js';
-import { studioCollections } from '../server/database.js';
-import { blankWorkspace } from '../server/workspaceCommands.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import { createClientEnquiryPilot } from '../server/modules/clients/clientEnquiryPilot.js';
+import { studioCollections } from '../server/database/database.js';
+import { blankWorkspace } from '../server/modules/workspace/workspaceCommands.js';
 
 if (process.argv.length !== 2 || process.env.SHREE_PHASE3B_SYNTHETIC !== 'yes')
   throw new Error(

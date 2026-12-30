@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isDelegatedWorkspaceRoute } from '../server/iamRoutes.js';
+import { isDelegatedWorkspaceRoute } from '../server/modules/iam/iamRoutes.js';
 
 test('delegated routing admits native handlers by method and defaults to denial', () => {
   const id = '68bf2abc-4e6c-49a2-901f-c77cfc8b7a60';

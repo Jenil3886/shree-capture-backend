@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emailDelivery, EmailDeliveryError } from '../server/emailDelivery.js';
-import { studioEmail } from '../server/invitation.js';
+import { emailDelivery, EmailDeliveryError } from '../server/infrastructure/email/emailDelivery.js';
+import { studioEmail } from '../server/modules/auth/invitation.js';
 
 const env = {
   EMAIL_PROVIDER: 'brevo',

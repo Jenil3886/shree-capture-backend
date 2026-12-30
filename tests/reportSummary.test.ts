@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeReport } from '../server/reportSummary.js';
+import { summarizeReport } from '../server/modules/reports/reportSummary.js';
 test('Payment timing, close dates, overhead and unapplied advances stay independent', () => {
   const p = {
     id: 'b',

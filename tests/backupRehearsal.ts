@@ -1,4 +1,4 @@
-import { backupStatus } from '../server/systemHealth.js';
+import { backupStatus } from '../server/infrastructure/health/systemHealth.js';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -18,12 +18,12 @@ import type { TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { MongoClient, type Db } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { isLoopbackMongoUri } from '../server/environment.js';
+import { isLoopbackMongoUri } from '../server/config/environment.js';
 import {
   privateLocalStorage,
   type QuotationRuntime,
-} from '../server/quotationArtifacts.js';
-import { checksum } from '../server/quotationContent.js';
+} from '../server/infrastructure/documents/quotationArtifacts.js';
+import { checksum } from '../server/modules/quotations/quotationContent.js';
 
 const execute = promisify(execFile);
 

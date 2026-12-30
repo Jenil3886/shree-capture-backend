@@ -1,4 +1,4 @@
-import { environmentMode } from '../server/environment.js';
+import { environmentMode } from '../server/config/environment.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { MongoClient, type ClientSession } from 'mongodb';
@@ -14,15 +14,15 @@ import {
 import {
   packageInput,
   sampleCollections,
-} from '../server/samplePackageModel.js';
+} from '../server/modules/packages/samplePackageModel.js';
 import {
   catalogSchema,
   sampleEstimateScope,
   validateScope,
   type Catalog,
   type SampleScope,
-} from '../server/structuredEstimate.js';
-import { estimationCollections } from '../server/structuredEstimateRoutes.js';
+} from '../server/modules/estimates/structuredEstimate.js';
+import { estimationCollections } from '../server/modules/estimates/structuredEstimateRoutes.js';
 
 const apply = process.argv.includes('--apply');
 const isolated = process.argv.includes('--isolated');

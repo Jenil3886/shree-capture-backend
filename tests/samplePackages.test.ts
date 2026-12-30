@@ -9,31 +9,31 @@ import {
   chromeQuotationRenderer,
   documentAssets,
   privateLocalStorage,
-} from '../server/quotationArtifacts.js';
-import { defaultConfiguration } from '../server/quotationContent.js';
+} from '../server/infrastructure/documents/quotationArtifacts.js';
+import { defaultConfiguration } from '../server/modules/quotations/quotationContent.js';
 import {
   importedTaxPlaceholder,
   packageInheritsTax,
   sampleCollections,
   type PackageInput,
-} from '../server/samplePackageModel.js';
+} from '../server/modules/packages/samplePackageModel.js';
 import {
   packageEstimateScope,
   publicPackage,
   quotationPackage,
   sampleDocument,
-} from '../server/samplePackageView.js';
+} from '../server/modules/packages/samplePackageView.js';
 import {
   sampleEstimateScope,
   validateScope,
-} from '../server/structuredEstimate.js';
+} from '../server/modules/estimates/structuredEstimate.js';
 import {
   deliveryRules,
   drivePolicy,
   delivery,
   deliveryWording,
-} from '../server/packageDelivery.js';
-import type { StudioCollections } from '../server/database.js';
+} from '../server/modules/packages/packageDelivery.js';
+import type { StudioCollections } from '../server/database/database.js';
 import { fixture } from './crewFixture.js';
 import { makePackage, plans } from '../scripts/sample-package-library.js';
 import { sampleDefaults } from './estimateDefaultsFixture.js';

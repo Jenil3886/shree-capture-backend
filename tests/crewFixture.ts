@@ -1,13 +1,13 @@
-import type { QuotationRuntime } from '../server/quotationArtifacts.js';
+import type { QuotationRuntime } from '../server/infrastructure/documents/quotationArtifacts.js';
 import { randomUUID } from 'node:crypto';
 import { createServer, type RequestListener } from 'node:http';
 import { once } from 'node:events';
 import { MongoClient } from 'mongodb';
 import assert from 'node:assert/strict';
 import { createApp } from './frontendFixture.js';
-import { studioCollections } from '../server/database.js';
-import { hashPassword } from '../server/password.js';
-import { blankWorkspace } from '../server/workspaceCommands.js';
+import { studioCollections } from '../server/database/database.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import { blankWorkspace } from '../server/modules/workspace/workspaceCommands.js';
 
 export const event = {
   name: 'Sagai',

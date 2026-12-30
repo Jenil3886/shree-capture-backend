@@ -1,4 +1,4 @@
-import { environmentMode, isLoopbackMongoUri } from '../server/environment.js';
+import { environmentMode, isLoopbackMongoUri } from '../server/config/environment.js';
 
 if (environmentMode() !== 'test')
   throw new Error('Run backend tests with NODE_ENV=test.');

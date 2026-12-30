@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { isLoopbackMongoUri } from '../server/environment.js';
-import { studioCollections } from '../server/database.js';
+import { isLoopbackMongoUri } from '../server/config/environment.js';
+import { studioCollections } from '../server/database/database.js';
 
 const uri = process.env.COLD_START_TEST_MONGODB_URI;
 

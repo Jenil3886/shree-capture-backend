@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture, event, draft } from './crewFixture.js';
 import { randomUUID } from 'node:crypto';
-import { overview } from '../server/operations.js';
-import { blankWorkspace } from '../server/workspaceCommands.js';
-import { outstanding } from '../server/workspaceModel.js';
+import { overview } from '../server/modules/bookings/operations.js';
+import { blankWorkspace } from '../server/modules/workspace/workspaceCommands.js';
+import { outstanding } from '../server/modules/workspace/workspaceModel.js';
 
 test('Operational reads isolate roles, scheduled months, assignment choices and dashboard fields', async (t) => {
   const { c, call, origin, send, current } = await fixture(t);

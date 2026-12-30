@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import type { DefaultPaymentTerm } from '../server/workspaceModel.js';
-import type { StudioCollections } from '../server/database.js';
-import { standardTopics } from '../server/estimateDefaults.js';
-import { catalogSchema } from '../server/structuredEstimate.js';
+import type { DefaultPaymentTerm } from '../server/modules/workspace/workspaceModel.js';
+import type { StudioCollections } from '../server/database/database.js';
+import { standardTopics } from '../server/modules/estimates/estimateDefaults.js';
+import { catalogSchema } from '../server/modules/estimates/structuredEstimate.js';
 export const text = [
   'Follow the milestones in this sample. The studio confirms the booking separately.',
   'Please request a revised quote for additional coverage, travel or production work.',

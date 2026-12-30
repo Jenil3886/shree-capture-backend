@@ -10,7 +10,7 @@ import {
   scopeSchema,
   validateScope,
   type Estimate,
-} from '../server/structuredEstimate.js';
+} from '../server/modules/estimates/structuredEstimate.js';
 
 const uid = randomUUID;
 const client = {

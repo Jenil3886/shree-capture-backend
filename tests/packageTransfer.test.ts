@@ -6,15 +6,15 @@ import { fixture } from './crewFixture.js';
 import {
   sampleCollections,
   type PackageInput,
-} from '../server/samplePackageModel.js';
-import { estimationCollections } from '../server/structuredEstimateRoutes.js';
+} from '../server/modules/packages/samplePackageModel.js';
+import { estimationCollections } from '../server/modules/estimates/structuredEstimateRoutes.js';
 import {
   sampleEstimateScope,
   validateScope,
   type Catalog,
-} from '../server/structuredEstimate.js';
-import { packageEstimateScope } from '../server/samplePackageView.js';
-import { packageBundleSchema } from '../server/packageTransfer.js';
+} from '../server/modules/estimates/structuredEstimate.js';
+import { packageEstimateScope } from '../server/modules/packages/samplePackageView.js';
+import { packageBundleSchema } from '../server/modules/packages/packageTransfer.js';
 
 const enabled = Boolean(process.env.IAM_TEST_MONGODB_URI);
 const root = 'packages/transfer/';

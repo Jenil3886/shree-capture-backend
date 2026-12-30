@@ -1,4 +1,4 @@
-import { isProduction } from '../server/environment.js';
+import { isProduction } from '../server/config/environment.js';
 import process from 'node:process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
@@ -10,9 +10,9 @@ import { fixture } from '../tests/crewFixture.js';
 import {
   chromeQuotationRenderer,
   privateLocalStorage,
-} from '../server/quotationArtifacts.js';
-import { defaultConfiguration } from '../server/quotationContent.js';
-import { stagingEmail } from '../server/stagingAdapters.js';
+} from '../server/infrastructure/documents/quotationArtifacts.js';
+import { defaultConfiguration } from '../server/modules/quotations/quotationContent.js';
+import { stagingEmail } from '../server/infrastructure/storage/stagingAdapters.js';
 
 const uri = process.env.IAM_TEST_MONGODB_URI ?? '';
 if (

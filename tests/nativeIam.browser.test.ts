@@ -5,8 +5,8 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fixture, event, draft } from './crewFixture.js';
-import { hashPassword } from '../server/password.js';
-import type { AccessRole } from '../server/iamRoles.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import type { AccessRole } from '../server/modules/iam/iamRoles.js';
 
 const {
   STUDIO_TEST_ROOT: root,

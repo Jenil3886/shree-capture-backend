@@ -6,7 +6,7 @@ import {
   decisionsFor,
   synchronize,
   type PersonalAccess,
-} from '../server/personalAccess.js';
+} from '../server/modules/auth/personalAccess.js';
 
 test('Shared access remembers denials across removal, restoration and scope changes', () => {
   const input: PersonalAccess = {
@@ -146,7 +146,7 @@ test(
   { skip: !process.env.IAM_TEST_MONGODB_URI },
   async (t) => {
     const { c } = await fixture(t);
-    const { roleImpact } = await import('../server/roleImpact.js');
+    const { roleImpact } = await import('../server/modules/iam/roleImpact.js');
     const baseId = randomUUID(),
       snapshotId = randomUUID();
     const role = {

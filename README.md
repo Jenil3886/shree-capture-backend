@@ -98,7 +98,7 @@ recovery and **Team & Access** to invite additional members.
 New passwords require at least 8 Unicode code points and at most 256 UTF-8
 bytes for setup, invitation acceptance, reset and password changes. The API
 enforces the same limits in all environments. Studio reads them from
-`GET /api/workspace/access/password-policy`, backed by `server/password.ts`.
+`GET /api/workspace/access/password-policy`, backed by `server/modules/auth/password.ts`.
 Sign-in verifies the existing Argon2id hash without applying the new-password
 minimum or rewriting stored credentials.
 
@@ -153,7 +153,7 @@ studio, shared by its authorized accounts.
 
 ## Photo persistence
 
-The server seeds missing placements from `server/seedData.ts`, a snapshot
+The server seeds missing placements from `server/database/seed/seedData.ts`, a snapshot
 of the frontend's placement IDs and bundled image metadata. No frontend files
 are needed at server startup. Bundled `/images/...` sources stay on the frontend
 origin. Update the snapshot when registering new placements and preserve IDs

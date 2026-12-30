@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
 import { fixture, draft, event } from './crewFixture.js';
-import { crewRoles } from '../server/crew.js';
+import { crewRoles } from '../server/modules/bookings/crew.js';
 
 const {
   STUDIO_TEST_ROOT: root,
@@ -422,7 +422,7 @@ test(
   },
 );
 
-import { standardTopics } from '../server/estimateDefaults.js';
+import { standardTopics } from '../server/modules/estimates/estimateDefaults.js';
 import { text as samples } from './estimateDefaultsFixture.js';
 test(
   'Owner manages required pages in Documents and a legacy quotation automatically includes them',

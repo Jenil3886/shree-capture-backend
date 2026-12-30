@@ -1,10 +1,10 @@
-import { permissionInventory } from '../server/iamRecords.js';
+import { permissionInventory } from '../server/modules/iam/iamRecords.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fixture } from './crewFixture.js';
-import { hashPassword } from '../server/password.js';
+import { hashPassword } from '../server/modules/auth/password.js';
 
 const {
   STUDIO_TEST_ROOT: studio,

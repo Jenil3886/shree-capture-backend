@@ -1,54 +1,57 @@
-import { startupStep } from './startupDatabase.js';
-import { customGrant } from './iamRecords.js';
-import { verifyCustomWrite } from './iamRoles.js';
-import { WorkspaceError } from './workspaceCommands.js';
-import { retireLegacyWorker } from './legacyFrontend.js';
-import { environmentMode, isProduction } from './environment.js';
-import type { createClientEnquiryPilot } from './clientEnquiryPilot.js';
-import { issueInvitation } from './invitation.js';
-import { samplePackageRoutes } from './samplePackageRoutes.js';
-import { addReviewIndex } from './readiness.js';
-import { reconciliation } from './reconciliation.js';
-import { bookingOperations } from './bookingOperations.js';
+import { mountHealthRoutes } from './infrastructure/health/healthRoutes.js';
+import { mountApiOrigins } from './middleware/apiOrigins.js';
+import { mountApiBody } from './middleware/apiBody.js';
+import { handleError } from './middleware/requestError.js';
+import { startupStep } from './database/startupDatabase.js';
+import { customGrant } from './modules/iam/iamRecords.js';
+import { verifyCustomWrite } from './modules/iam/iamRoles.js';
+import { WorkspaceError } from './modules/workspace/workspaceCommands.js';
+import { retireLegacyWorker } from './modules/workspace/legacyFrontend.js';
+import { environmentMode, isProduction } from './config/environment.js';
+import type { createClientEnquiryPilot } from './modules/clients/clientEnquiryPilot.js';
+import { issueInvitation } from './modules/auth/invitation.js';
+import { samplePackageRoutes } from './modules/packages/samplePackageRoutes.js';
+import { addReviewIndex } from './infrastructure/health/readiness.js';
+import { reconciliation } from './modules/billing/reconciliation.js';
+import { bookingOperations } from './modules/bookings/bookingOperations.js';
 import {
   ensureQuotationIndexes,
   quotationService,
-} from './quotationService.js';
-import type { QuotationRuntime } from './quotationArtifacts.js';
+} from './modules/quotations/quotationService.js';
+import type { QuotationRuntime } from './infrastructure/documents/quotationArtifacts.js';
 import {
   publicQuotationRoutes,
   staffQuotationRoutes,
-} from './quotationRoutes.js';
-import { installRequestLogging } from './httpLog.js';
+} from './modules/quotations/quotationRoutes.js';
+import { installRequestLogging } from './middleware/httpLog.js';
 import {
   errorDetails,
-  requestFailure,
   serviceFailure,
   serviceLog,
-} from './serviceLog.js';
-import { backupManagement, type BackupConfig } from './backupManagement.js';
-import { systemHealth } from './systemHealth.js';
+} from './infrastructure/logging/serviceLog.js';
+import {
+  backupManagement,
+  type BackupConfig,
+} from './infrastructure/backup/backupManagement.js';
+import { systemHealth } from './infrastructure/health/systemHealth.js';
 
-import express, { type ErrorRequestHandler } from 'express';
-import cookieParser from 'cookie-parser';
-import multer from 'multer';
+import express from 'express';
 import type { Db } from 'mongodb';
 import {
   ensureStudioIndexes,
   migrateStudioUsers,
   migrateInvitationBindings,
   studioCollections,
-} from './database.js';
-import { photoRoutes } from './photos.js';
-import { websiteEnquiries } from './websiteEnquiries.js';
+} from './database/database.js';
+import { photoRoutes } from './modules/media/photos.js';
+import { websiteEnquiries } from './modules/enquiries/websiteEnquiries.js';
 import {
-  SessionAlreadyReplaced,
   workspaceAuth,
   type WorkspaceAuthOptions,
-} from './workspaceAuth.js';
-import { seedPhotoPlacements } from './seed.js';
-import type { PhotoStorage } from './services/cloudinary.js';
-import type { WorkspaceAccessOptions } from './workspaceAccess.js';
+} from './modules/auth/workspaceAuth.js';
+import { seedPhotoPlacements } from './database/seed/seed.js';
+import type { PhotoStorage } from './infrastructure/storage/cloudinary.js';
+import type { WorkspaceAccessOptions } from './modules/auth/workspaceAccess.js';
 
 export async function createApp({
   db,
@@ -329,89 +332,9 @@ export async function createApp({
     });
   }
 
-  app.get('/livez', (_req, res) =>
-    res.set('Cache-Control', 'no-store').status(200).json({ status: 'ok' }),
-  );
-  app.get(['/readyz', '/healthz'], async (_req, res) => {
-    const ready = (await health.database()).status === 'operational';
-    res.set('Cache-Control', 'no-store');
-    if (!ready) res.set('Retry-After', '2');
-    res
-      .status(ready ? 200 : 503)
-      .json({ status: ready ? 'ok' : 'unavailable' });
-  });
-  app.use('/api', (req, res, next) => {
-    res.set('X-Robots-Tag', 'noindex, nofollow');
-    const origin = req.get('Origin');
-    res.vary('Origin');
-    res.set('X-Content-Type-Options', 'nosniff');
-
-    const workspace = /^\/workspace(?:\/|$)/i.test(req.path);
-    const allowed =
-      origin !== undefined &&
-      (origin === auth.studioOrigin || (!workspace && origin === auth.origin));
-    if (allowed) {
-      res.set('Access-Control-Allow-Origin', origin);
-      res.set('Access-Control-Allow-Credentials', 'true');
-      res.set('Access-Control-Expose-Headers', 'X-Request-ID, Retry-After');
-    }
-    if (req.method === 'OPTIONS') {
-      if (!allowed) {
-        res.status(403).end();
-        return;
-      }
-      res.set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
-      res.set('Access-Control-Allow-Headers', 'Content-Type');
-      res.status(204).end();
-      return;
-    }
-    const mutation = req.method !== 'GET' && req.method !== 'HEAD';
-    if (!allowed && (mutation || (workspace && origin !== undefined))) {
-      res.set('Cache-Control', 'no-store');
-      res
-        .status(403)
-        .json({ message: 'This request must come from the studio website.' });
-      return;
-    }
-    next();
-  });
-  const authJson = express.json({ limit: '4kb' });
-  const enquiryJson = express.json({ limit: '8kb' });
-  const memberJson = express.json({ limit: '512kb' });
-  const commandJson = express.json({ limit: '128kb' });
-  const packageTransferJson = express.json({ limit: '9mb' });
-  app.use(
-    '/api',
-    (req, res, next) => {
-      if (
-        /^\/workspace\/packages\/transfer\/(?:export|preview|import)\/?$/.test(
-          req.path,
-        )
-      )
-        return packageTransferJson(req, res, next);
-      if (req.path === '/workspace/profile') return memberJson(req, res, next);
-      if (/^\/workspace\/members(?:\/[^/]+)?\/?$/i.test(req.path))
-        return memberJson(req, res, next);
-      if (
-        /^\/workspace\/(?:assignments|editing|billing|team-payments)\/?$/i.test(
-          req.path,
-        )
-      )
-        return commandJson(req, res, next);
-      if (
-        req.path.startsWith('/workspace/structured-estimates/') ||
-        req.path.startsWith('/workspace/quotations/') ||
-        /^\/workspace\/packages(?:\/|$)/.test(req.path)
-      )
-        return memberJson(req, res, next);
-      if (/^\/workspace\/commands\/?$/i.test(req.path))
-        return commandJson(req, res, next);
-      if (/^\/enquiries\/?$/i.test(req.path))
-        return enquiryJson(req, res, next);
-      return authJson(req, res, next);
-    },
-    cookieParser(),
-  );
+  mountHealthRoutes(app, health);
+  mountApiOrigins(app, auth);
+  mountApiBody(app);
   const samplePackages = await samplePackageRoutes(
     db,
     auth.origin,
@@ -557,50 +480,6 @@ export async function createApp({
     res.redirect(302, new URL(req.originalUrl, auth.studioOrigin).href);
   });
 
-  const handleError: ErrorRequestHandler = (error, _req, res, _next) => {
-    requestFailure(error);
-    if (res.headersSent) {
-      _next(new Error('Request failed after the response began.'));
-      return;
-    }
-    if (error instanceof SessionAlreadyReplaced) {
-      res.status(409).json({
-        message:
-          'This browser session has changed. Check which account is signed in and try again.',
-      });
-      return;
-    }
-    if (error instanceof multer.MulterError) {
-      res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({
-        message:
-          error.code === 'LIMIT_FILE_SIZE'
-            ? 'Images must be 8 MB or smaller.'
-            : 'Invalid photo upload.',
-      });
-      return;
-    }
-    if (error?.status === 400 || error?.status === 413) {
-      res.status(error.status).json({ message: 'Invalid request.' });
-      return;
-    }
-    const unavailable =
-      [
-        'MongoServerSelectionError',
-        'MongoNetworkError',
-        'MongoNetworkTimeoutError',
-        'MongoOperationTimeoutError',
-        'MongoNotConnectedError',
-        'MongoWaitQueueTimeoutError',
-        'WaitQueueTimeoutError',
-      ].includes(error?.name) ||
-      // Session read deadlines use a DOM TimeoutError from the Mongo driver.
-      (error instanceof DOMException && error.name === 'TimeoutError');
-    if (unavailable) res.set('Retry-After', '2');
-    res.status(unavailable ? 503 : 500).json({
-      message:
-        'The studio service could not complete the request. Please try again.',
-    });
-  };
   app.use(handleError);
   // Background jobs should not compete with required initialization.
   for (const start of startBackgroundTasks) start();

@@ -2,8 +2,8 @@ import { sampleDefaults } from './estimateDefaultsFixture.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { crewRoles, crewRequirements } from '../server/crew.js';
-import { commandSchema } from '../server/workspaceCommands.js';
+import { crewRoles, crewRequirements } from '../server/modules/bookings/crew.js';
+import { commandSchema } from '../server/modules/workspace/workspaceCommands.js';
 import { draft, event, fixture } from './crewFixture.js';
 
 const enabled = { skip: !process.env.IAM_TEST_MONGODB_URI };

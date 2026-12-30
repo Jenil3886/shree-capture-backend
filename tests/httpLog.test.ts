@@ -5,14 +5,14 @@ import { createServer, request } from 'node:http';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import express, { type ErrorRequestHandler } from 'express';
-import { installRequestLogging } from '../server/httpLog.js';
+import { installRequestLogging } from '../server/middleware/httpLog.js';
 import {
   errorDetails,
   requestFailure,
   serviceFailure,
   serviceLog,
   serviceLogLine,
-} from '../server/serviceLog.js';
+} from '../server/infrastructure/logging/serviceLog.js';
 import { fixture } from './crewFixture.js';
 
 const secret = 'private_TEST_canary';

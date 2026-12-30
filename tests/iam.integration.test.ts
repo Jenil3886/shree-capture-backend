@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { MongoClient } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { hashPassword, validNewPassword } from '../server/password.js';
+import { hashPassword, validNewPassword } from '../server/modules/auth/password.js';
 
 const mongoUri = process.env.IAM_TEST_MONGODB_URI;
 const it = mongoUri ? test : test.skip;
@@ -518,7 +518,7 @@ it('sets up an Owner, accepts a role invitation once, and enforces role boundari
       ).status,
       403,
     );
-    const { blankWorkspace } = await import('../server/workspaceCommands.js');
+    const { blankWorkspace } = await import('../server/modules/workspace/workspaceCommands.js');
     assert.equal(
       (
         await call(
