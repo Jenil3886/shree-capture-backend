@@ -366,6 +366,9 @@ test(
           });
           await edit.getByLabel('Address').fill('Synthetic address');
           await edit.getByRole('button', { name: 'Save contact' }).click();
+          // The textarea also matches this text while the write is in flight.
+          // Wait for the save to close the dialog before reading the revision.
+          await edit.waitFor({ state: 'hidden' });
           await page.getByText('Synthetic address', { exact: true }).waitFor();
           await screenshot(page, template + '-client-edited');
         }
@@ -374,6 +377,7 @@ test(
           const contact = workspace!.data.clients.find(
             ({ name }) => name === 'Client from Studio Manager',
           )!;
+          assert.equal(contact.address, 'Synthetic address');
           const saved = await page.request.post(
             origin + '/api/workspace/commands',
             {
