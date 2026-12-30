@@ -1,3 +1,4 @@
+import { startupIndex } from './startupDatabase.js';
 import type { Standard } from './estimateDefaults.js';
 import type { DefaultPaymentTerm } from './workspaceModel.js';
 import type { Db } from 'mongodb';
@@ -162,14 +163,13 @@ export function sampleCollections(db: Db) {
 export async function ensureSampleIndexes(
   c: ReturnType<typeof sampleCollections>,
 ) {
-  await Promise.all([
-    c.packageCategories.createIndex({ key: 1 }, { unique: true }),
-    c.packageHeads.createIndex({ token: 1 }, { unique: true }),
-    c.packageHeads.createIndex({ categoryId: 1, order: 1, name: 1 }),
-    c.packageVersions.createIndex({ token: 1 }, { unique: true }),
-    c.packageVersions.createIndex(
-      { packageId: 1, version: -1 },
-      { unique: true },
-    ),
-  ]);
+  await startupIndex(c.packageCategories, { key: 1 }, { unique: true });
+  await startupIndex(c.packageHeads, { token: 1 }, { unique: true });
+  await startupIndex(c.packageHeads, { categoryId: 1, order: 1, name: 1 });
+  await startupIndex(c.packageVersions, { token: 1 }, { unique: true });
+  await startupIndex(
+    c.packageVersions,
+    { packageId: 1, version: -1 },
+    { unique: true },
+  );
 }

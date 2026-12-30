@@ -1,3 +1,4 @@
+import { startupIndex } from './startupDatabase.js';
 import { verifyCustomWrite } from './iamRoles.js';
 import { customGrant } from './iamRecords.js';
 import { deliveryRules, isGallery } from './packageDelivery.js';
@@ -118,7 +119,8 @@ function serviceKey(value: Pick<Catalog, 'name' | 'category'>) {
   );
 }
 export async function ensureEstimationIndexes(c: StudioCollections) {
-  await c.estimateCatalog.createIndex(
+  await startupIndex(
+    c.estimateCatalog,
     { serviceKey: 1 },
     {
       unique: true,
@@ -127,17 +129,21 @@ export async function ensureEstimationIndexes(c: StudioCollections) {
   );
 
   if (!structuredEnabled()) return;
-  await Promise.all([
-    c.estimateVersions.createIndex(
-      { quoteId: 1, version: -1 },
-      { unique: true },
-    ),
-    c.estimateCatalog.createIndex({ id: 1, revision: 1 }, { unique: true }),
-    c.estimateCatalog.createIndex(
-      { id: 1, head: 1 },
-      { unique: true, partialFilterExpression: { head: true } },
-    ),
-  ]);
+  await startupIndex(
+    c.estimateVersions,
+    { quoteId: 1, version: -1 },
+    { unique: true },
+  );
+  await startupIndex(
+    c.estimateCatalog,
+    { id: 1, revision: 1 },
+    { unique: true },
+  );
+  await startupIndex(
+    c.estimateCatalog,
+    { id: 1, head: 1 },
+    { unique: true, partialFilterExpression: { head: true } },
+  );
 }
 const request = z.strictObject({
   requestId: id,

@@ -210,6 +210,7 @@ const operationalFields = new Set(
   host port mode rssMiB phase attempt reason exitCode renderer
   count action removed purpose stage code operationId application kind provider
   storageLevel totalBytes usedBytes availableBytes
+  maxPoolSize minPoolSize maxConnecting waitQueueTimeoutMS serverSelectionTimeoutMS connectTimeoutMS backoffMs
 `
     .trim()
     .split(/\s+/),
