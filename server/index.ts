@@ -1,3 +1,4 @@
+import { monitorMongoRequests } from './database/requestTimings.js';
 import { backupConfig } from './infrastructure/backup/backupManagement.js';
 import { prepareQuotationRuntime } from './infrastructure/documents/quotationArtifacts.js';
 import { environmentMode, isLoopbackMongoUri } from './config/environment.js';
@@ -10,7 +11,11 @@ import { writeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { MongoClient } from 'mongodb';
 import { createApp } from './app.js';
-import { errorDetails, serviceLog, serviceLogLine } from './infrastructure/logging/serviceLog.js';
+import {
+  errorDetails,
+  serviceLog,
+  serviceLogLine,
+} from './infrastructure/logging/serviceLog.js';
 import { cloudinaryStorage } from './infrastructure/storage/cloudinary.js';
 import { isValidEmail, normalizeEmail } from './modules/auth/password.js';
 import { localAccessMailbox } from './infrastructure/email/localAccessMailbox.js';
@@ -185,10 +190,13 @@ const localMailbox = mailboxDirectory
 if (!storage) serviceLog('info', 'photos.storage.unconfigured', {});
 if (!localMailbox && !delivery) serviceLog('info', 'email.unconfigured', {});
 
+const mongoTimings = process.env.STUDIO_MONGO_TIMINGS === '1';
 const client = createMongoClient();
+if (mongoTimings) monitorMongoRequests(client);
 function createMongoClient() {
   try {
     return new MongoClient(mongoUri, {
+      monitorCommands: mongoTimings,
       serverSelectionTimeoutMS: 5_000,
       connectTimeoutMS: 5_000,
       maxPoolSize: 20,

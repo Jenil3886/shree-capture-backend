@@ -113,11 +113,18 @@ export async function read(
     .find({}, { session, projection: { 'paper.rows': 0 } })
     .sort({ seq: 1 })
     .toArray();
+  const profileById = new Map(
+    profiles.map((profile) => [profile._id, profile]),
+  );
+  const basisByMember = new Map<string, string>();
+  const retiredRates = new Set<string>();
+  for (const event of events) {
+    if (event.op.type === 'basis')
+      basisByMember.set(event.member, event.op.basis);
+    if (event.op.type === 'retire') retiredRates.add(event.op.source);
+  }
   const members = (w?.data.settings.team || []).map((m) => {
-    const profile = profiles.find((p) => p._id === m.id);
-    const op = events.findLast(
-      (e) => e.member === m.id && e.op.type === 'basis',
-    )?.op;
+    const profile = profileById.get(m.id);
     return {
       id: m.id,
       name: profile?.name || m.name,
@@ -125,11 +132,10 @@ export async function read(
       roles: profile?.roles || [],
       skills: profile?.skills || [],
       basis:
-        op?.type === 'basis'
-          ? op.basis
-          : profile?.type === 'Internal'
-            ? 'Internal · unspecified'
-            : profile?.type || 'Unspecified',
+        basisByMember.get(m.id) ??
+        (profile?.type === 'Internal'
+          ? 'Internal · unspecified'
+          : profile?.type || 'Unspecified'),
     };
   });
   const work = buildWork(
@@ -139,8 +145,7 @@ export async function read(
       [],
   );
   const rates = events.flatMap((e) =>
-    e.op.type === 'rate' &&
-    !events.some((l) => l.op.type === 'retire' && l.op.source === e._id)
+    e.op.type === 'rate' && !retiredRates.has(e._id)
       ? [{ ...e.op, id: e._id, member: e.member }]
       : [],
   );

@@ -237,6 +237,16 @@ export function observeRequest(
       source,
       status,
       durationMs,
+      authenticationMs: context.authenticationMs,
+      routeMs:
+        context.authenticationMs === undefined
+          ? undefined
+          : Math.max(0, durationMs - context.authenticationMs),
+      mongoCommands: context.mongoCommands,
+      mongoMs:
+        context.mongoMs === undefined
+          ? undefined
+          : Math.round(context.mongoMs * 10) / 10,
       responseBytes,
       outcome,
       disconnected,

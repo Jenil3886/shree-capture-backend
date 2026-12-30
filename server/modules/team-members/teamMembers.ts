@@ -1,13 +1,25 @@
 import { isTemplateRole } from '../iam/iamTemplates.js';
-import { catalogueRoutes, validateCatalogue, skillLabel } from './memberCatalogue.js';
+import {
+  catalogueRoutes,
+  validateCatalogue,
+  skillLabel,
+} from './memberCatalogue.js';
 import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { MongoServerError, type MongoClient } from 'mongodb';
 import { z } from 'zod';
 import type { StudioCollections } from '../../database/database.js';
-import { blankWorkspace, WorkspaceError } from '../workspace/workspaceCommands.js';
+import {
+  blankWorkspace,
+  WorkspaceError,
+} from '../workspace/workspaceCommands.js';
 import { customGrant } from '../iam/iamRecords.js';
-import { lockAccess, invitationRoleSelection, validRoleSelection, verifyCustomWrite } from '../iam/iamRoles.js';
+import {
+  lockAccess,
+  invitationRoleSelection,
+  validRoleSelection,
+  verifyCustomWrite,
+} from '../iam/iamRoles.js';
 import { hasPermission, workspaceRoleNames } from '../iam/permissions.js';
 import { issueInvitation } from '../auth/invitation.js';
 import { isValidEmail, normalizeEmail } from '../auth/password.js';
@@ -21,7 +33,6 @@ const today = () =>
   new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(
     new Date(),
   );
-
 
 export function memberRoutes(
   collections: StudioCollections,
@@ -117,33 +128,41 @@ export function memberRoutes(
       availability,
       date: day = today(),
     } = parsed.data;
-    const data =
-      (
-        await workspaceData.findOne(
-          { _id: 'studio' },
-          {
-            projection: {
-              'data.settings.team': 1,
-              'data.shoots': 1,
-              'data.bookings': 1,
-            },
-          },
-        )
-      )?.data ?? blankWorkspace();
     const actor = res.locals.workspaceActor;
     const own = customGrant(actor, 'members')?.scope === 'own';
-    // The existing settings roster is bounded to 100. Load thumbnails only for the requested page.
-    const profiles = new Map(
-      (
-        await teamMembers
-          .find(own ? { _id: actor.memberId } : {}, {
-            projection: { photo: 0, notes: 0 },
-          })
-          .toArray()
-      ).map((p) => [p._id, p]),
-    );
-    const reservedIds = new Set(
-      await workAssignments.distinct('memberId', {
+    // These reads never shared a snapshot and do not depend on each other.
+    const [workspace, profileRows, reservations] = await Promise.all([
+      workspaceData.findOne(
+        { _id: 'studio' },
+        {
+          projection: {
+            'data.settings.team': 1,
+            'data.shoots.crew': 1,
+            'data.shoots.date': 1,
+            'data.shoots.endDate': 1,
+            'data.bookings.status': 1,
+            'data.bookings.events.crew': 1,
+            'data.bookings.events.date': 1,
+            'data.bookings.events.endDate': 1,
+          },
+        },
+      ),
+      teamMembers
+        .find(own ? { _id: actor.memberId } : {}, {
+          projection: {
+            name: 1,
+            type: 1,
+            studioRole: 1,
+            roles: 1,
+            skills: 1,
+            phone: 1,
+            email: 1,
+            active: 1,
+            unavailable: 1,
+          },
+        })
+        .toArray(),
+      workAssignments.distinct('memberId', {
         ...(own && { memberId: actor.memberId }),
         status: { $in: ['Confirmed', 'In progress', 'Submitted'] },
         intervals: {
@@ -153,26 +172,37 @@ export function memberRoutes(
           },
         },
       }),
-    );
+    ]);
+    const data = workspace?.data ?? blankWorkspace();
+    const profiles = new Map(profileRows.map((p) => [p._id, p]));
+    const reservedIds = new Set(reservations);
+    const rosterNames = new Map<string, number>();
+    for (const member of data.settings.team) {
+      const name = key(member.name);
+      rosterNames.set(name, (rosterNames.get(name) ?? 0) + 1);
+    }
+    const bookedNames = new Set<string>();
+    const markBooked = (shoots: typeof data.shoots) => {
+      for (const shoot of shoots)
+        if (
+          shoot.date &&
+          shoot.date <= day &&
+          day <= (shoot.endDate || shoot.date)
+        )
+          for (const name of shoot.crew) bookedNames.add(name);
+    };
+    markBooked(data.shoots);
+    for (const booking of data.bookings)
+      if (booking.status === 'Confirmed') markBooked(booking.events);
+    const search = key(q ?? '');
     const roles = new Set<string>();
     const rows = data.settings.team
       .filter((m) => !own || m.id === actor.memberId)
       .map((m) => {
         const p = profiles.get(m.id) ?? fromRoster(m);
         [...p.roles, ...p.skills].forEach((r) => roles.add(r));
-        const booked =
-          reservedIds.has(m.id) ||
-          workFor(data, m).some(
-            (w) =>
-              w.kind === 'Shoot' &&
-              !w.closed &&
-              w.date &&
-              w.date <= day &&
-              day <= w.end,
-          );
-        const ambiguous =
-          data.settings.team.filter((n) => key(n.name) === key(m.name)).length >
-          1;
+        const booked = reservedIds.has(m.id) || bookedNames.has(m.name);
+        const ambiguous = (rosterNames.get(key(m.name)) ?? 0) > 1;
         const state = ambiguous
           ? 'Review identity'
           : !p.active
@@ -209,7 +239,7 @@ export function memberRoutes(
               ...p.skillLabels,
               p.studioRole || '',
               ...p.skills,
-            ].some((v) => key(v).includes(key(q)))) &&
+            ].some((v) => key(v).includes(search))) &&
           (!type || p.type === type) &&
           (!role ||
             p.roles.includes(role) ||
@@ -220,16 +250,15 @@ export function memberRoutes(
       )
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
     const items = rows.slice((page - 1) * size, page * size);
-    const photos = new Map(
-      (
-        await teamMembers
+    const photoRows = items.length
+      ? await teamMembers
           .find(
             { _id: { $in: items.map((i) => i.id) } },
             { projection: { photo: 1 } },
           )
           .toArray()
-      ).map((p) => [p._id, p.photo]),
-    );
+      : [];
+    const photos = new Map(photoRows.map((p) => [p._id, p.photo]));
     res.json({
       items: items.map((p) => ({ ...p, photo: photos.get(p.id) })),
       total: rows.length,
