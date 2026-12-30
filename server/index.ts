@@ -286,6 +286,12 @@ async function initialize() {
     }
     serviceLog('info', 'mongo.connected', {
       durationMs: Math.round(performance.now() - connecting),
+      maxPoolSize: client.options.maxPoolSize,
+      minPoolSize: client.options.minPoolSize,
+      maxConnecting: client.options.maxConnecting,
+      waitQueueTimeoutMS: client.options.waitQueueTimeoutMS,
+      serverSelectionTimeoutMS: client.options.serverSelectionTimeoutMS,
+      connectTimeoutMS: client.options.connectTimeoutMS,
     });
     startup.signal.throwIfAborted();
 

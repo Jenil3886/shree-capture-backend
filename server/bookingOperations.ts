@@ -1,3 +1,4 @@
+import { startupIndex } from './startupDatabase.js';
 import { customGrant } from './iamRecords.js';
 import { verifyCustomWrite } from './iamRoles.js';
 import type { ClientSession } from 'mongodb';
@@ -182,8 +183,9 @@ export async function bookingOperations(
       digest: string;
       bookingId?: string;
     }>('operationReceipts');
-  await ops.createIndex({ bookingId: 1 }, { unique: true, sparse: true });
-  await assets.createIndex(
+  await startupIndex(ops, { bookingId: 1 }, { unique: true, sparse: true });
+  await startupIndex(
+    assets,
     { serial: 1 },
     { unique: true, partialFilterExpression: { serial: { $gt: '' } } },
   );

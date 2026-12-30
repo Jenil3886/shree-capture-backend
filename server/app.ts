@@ -1,3 +1,4 @@
+import { startupStep } from './startupDatabase.js';
 import { customGrant } from './iamRecords.js';
 import { verifyCustomWrite } from './iamRoles.js';
 import { WorkspaceError } from './workspaceCommands.js';
@@ -91,6 +92,7 @@ export async function createApp({
     quotationOrigin: quotationRuntime?.origin,
   });
   const collections = studioCollections(db);
+  const startBackgroundTasks: (() => void)[] = [];
   if (
     clientEnquiryEpoch !== undefined &&
     (!clientEnquiryCandidate ||
@@ -154,11 +156,18 @@ export async function createApp({
       else res.sendStatus(404);
     });
   await ensureStudioIndexes(collections);
-  const migrated = await migrateStudioUsers(db, collections);
-  await migrateInvitationBindings(collections);
+  const migrated = await startupStep('accounts.migrate', () =>
+    migrateStudioUsers(db, collections),
+  );
+  await startupStep('invitations.migrate', () =>
+    migrateInvitationBindings(collections),
+  );
   if (migrated)
     serviceLog('info', 'auth.accounts.migrated', { count: migrated });
-  if (!isProduction()) await seedPhotoPlacements(collections.photos);
+  if (!isProduction())
+    await startupStep('photos.seed', () =>
+      seedPhotoPlacements(collections.photos),
+    );
   const backups = backupManagement(
     backupOptions,
     collections,
@@ -247,19 +256,21 @@ export async function createApp({
       );
     // Only the transaction winner dispatches. A retry rotates the token.
     if (workspaceAccess.mail) {
-      await initialize();
-      const timer = setInterval(() => {
-        void initialize().catch((error: unknown) =>
-          serviceLog(
-            'warn',
-            'auth.owner-setup.retry.failure',
-            errorDetails(error),
-          ),
-        );
-      }, 65000);
-      timer.unref();
-      setTimeout(() => clearInterval(timer), 200000).unref();
-      app.once('shutdown', () => clearInterval(timer));
+      await startupStep('owner.bootstrap', initialize);
+      startBackgroundTasks.push(() => {
+        const timer = setInterval(() => {
+          void initialize().catch((error: unknown) =>
+            serviceLog(
+              'warn',
+              'auth.owner-setup.retry.failure',
+              errorDetails(error),
+            ),
+          );
+        }, 65000);
+        timer.unref();
+        setTimeout(() => clearInterval(timer), 200000).unref();
+        app.once('shutdown', () => clearInterval(timer));
+      });
     } else serviceLog('warn', 'auth.owner-setup.email-unconfigured', {});
   }
   const workspace = workspaceAuth(
@@ -307,12 +318,14 @@ export async function createApp({
     }
     app.locals.staffQuotations = staff;
     app.use(publicQuotationRoutes(quotations, collections, quotationRuntime));
-    quotations.kickArtifacts();
-    const timer = setInterval(quotations.kickArtifacts, 30_000);
-    timer.unref();
-    app.once('shutdown', () => {
-      clearInterval(timer);
-      quotations.stopArtifacts();
+    startBackgroundTasks.push(() => {
+      quotations.kickArtifacts();
+      const timer = setInterval(quotations.kickArtifacts, 30_000);
+      timer.unref();
+      app.once('shutdown', () => {
+        clearInterval(timer);
+        quotations.stopArtifacts();
+      });
     });
   }
 
@@ -589,6 +602,8 @@ export async function createApp({
     });
   };
   app.use(handleError);
+  // Background jobs should not compete with required initialization.
+  for (const start of startBackgroundTasks) start();
   return app;
 }
 // jenil

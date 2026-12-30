@@ -1,3 +1,4 @@
+import { startupIndex } from './startupDatabase.js';
 import { customGrant } from './iamRecords.js';
 import { documentScope } from './documentRegister.js';
 import { isProduction } from './environment.js';
@@ -165,16 +166,19 @@ export function quotationCollections(db: Db) {
   };
 }
 export async function ensureQuotationIndexes(c: StudioCollections) {
-  await Promise.all([
-    c.quoteIssues.createIndex({ quoteId: 1, version: -1 }, { unique: true }),
-    c.quoteArtifacts.createIndex({ state: 1, leaseUntil: 1 }),
-    c.quoteGrants.createIndex({ issue: 1, scope: 1, revokedAt: 1 }),
-    c.quoteVerification.createIndex(
-      { expiresAt: 1 },
-      { expireAfterSeconds: 0 },
-    ),
-    c.quoteActivity.createIndex({ quoteId: 1, timestamp: -1 }),
-  ]);
+  await startupIndex(
+    c.quoteIssues,
+    { quoteId: 1, version: -1 },
+    { unique: true },
+  );
+  await startupIndex(c.quoteArtifacts, { state: 1, leaseUntil: 1 });
+  await startupIndex(c.quoteGrants, { issue: 1, scope: 1, revokedAt: 1 });
+  await startupIndex(
+    c.quoteVerification,
+    { expiresAt: 1 },
+    { expireAfterSeconds: 0 },
+  );
+  await startupIndex(c.quoteActivity, { quoteId: 1, timestamp: -1 });
 }
 const error = (status: number, message: string): never => {
   throw new WorkspaceError(status, message);

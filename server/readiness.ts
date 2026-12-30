@@ -1,3 +1,4 @@
+import { startupIndex } from './startupDatabase.js';
 import { BSON, type Db } from 'mongodb';
 const indexes = [
   ['quoteIssues', { quoteId: 1, version: -1 }, true],
@@ -68,7 +69,8 @@ export async function readiness(db: Db) {
   };
 }
 export async function addReviewIndex(db: Db) {
-  return db
-    .collection('historicalReviews')
-    .createIndex({ key: 1, timestamp: -1 });
+  return startupIndex(db.collection('historicalReviews'), {
+    key: 1,
+    timestamp: -1,
+  });
 }
