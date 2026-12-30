@@ -14,15 +14,15 @@ import {
   checksum,
   quotationExpiry,
   canonical,
-} from '../server/quotationContent.js';
+} from '../server/modules/quotations/quotationContent.js';
 import {
   chromeQuotationRenderer,
   documentAssets,
   privateLocalStorage,
   type QuotationRuntime,
-} from '../server/quotationArtifacts.js';
-import type { Estimate } from '../server/structuredEstimate.js';
-import { quotationBody } from '../server/quotationView.js';
+} from '../server/infrastructure/documents/quotationArtifacts.js';
+import type { Estimate } from '../server/modules/estimates/structuredEstimate.js';
+import { quotationBody } from '../server/modules/quotations/quotationView.js';
 
 const studio =
   process.env.STUDIO_TEST_ROOT && resolve(process.env.STUDIO_TEST_ROOT);
@@ -1506,7 +1506,7 @@ test(
   },
 );
 
-import { commercialReview, checkContacts } from '../server/commercialReview.js';
+import { commercialReview, checkContacts } from '../server/modules/workspace/commercialReview.js';
 test('commercial checks separate blocking inconsistencies and reviewable fulfilment', () => {
   const d = wedding();
   assert.deepEqual(commercialReview(d), []);
@@ -2181,13 +2181,13 @@ import {
   preparePrivateStore,
   stagingEmail,
   type PrivateStoreClient,
-} from '../server/stagingAdapters.js';
-import { addReviewIndex, readiness } from '../server/readiness.js';
-import { binding } from '../server/reconciliation.js';
+} from '../server/infrastructure/storage/stagingAdapters.js';
+import { addReviewIndex, readiness } from '../server/infrastructure/health/readiness.js';
+import { binding } from '../server/modules/billing/reconciliation.js';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { studioCollections } from '../server/database.js';
+import { studioCollections } from '../server/database/database.js';
 const runTool = promisify(execFile);
 test('managed adapter contract rejects public storage, corruption, overwrite and uncertain upload retries', async () => {
   const bytes = Buffer.from('%PDF-' + 'a'.repeat(1200)),
@@ -3109,7 +3109,7 @@ import {
   prepareIsolatedQuotationRuntime,
   prepareS3QuotationArchive,
   type S3QuotationCommands,
-} from '../server/managedQuotation.js';
+} from '../server/modules/quotations/managedQuotation.js';
 
 test(
   'isolated provider contracts pin rendering, recover an uncertain S3 write and deliver only synthetic verification',

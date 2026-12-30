@@ -1,5 +1,5 @@
-import { linkedJob } from '../server/editing.js';
-import { studioBrand, studioContactText } from '../server/workspaceModel.js';
+import { linkedJob } from '../server/modules/editing/editing.js';
+import { studioBrand, studioContactText } from '../server/modules/workspace/workspaceModel.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
@@ -9,14 +9,14 @@ import {
   viewFor,
   type WorkspaceCommand,
   type Actor,
-} from '../server/workspaceCommands.js';
+} from '../server/modules/workspace/workspaceCommands.js';
 import {
   netReceived,
   outstanding,
   expensesPaid,
   expensesFor,
   uid,
-} from '../server/workspaceModel.js';
+} from '../server/modules/workspace/workspaceModel.js';
 
 const owner: Actor = { role: 'owner' };
 const balance = [{ id: 'advance', name: 'On booking', paymentTrigger: 'booking', mode: 'remaining', value: 0 }] as const;

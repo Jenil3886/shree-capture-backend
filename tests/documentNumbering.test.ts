@@ -8,8 +8,8 @@ import {
   safeFilenameNumber,
   pdfAttachment,
   teamDocumentFilename,
-} from '../server/documentNames.js';
-import { issue } from '../server/workspaceActions.js';
+} from '../server/modules/documents/documentNames.js';
+import { issue } from '../server/modules/workspace/workspaceActions.js';
 import { draft, fixture } from './crewFixture.js';
 import { sampleDefaults } from './estimateDefaultsFixture.js';
 

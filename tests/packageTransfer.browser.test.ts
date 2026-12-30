@@ -8,7 +8,7 @@ import { fixture } from './crewFixture.js';
 import {
   sampleCollections,
   type PackageInput,
-} from '../server/samplePackageModel.js';
+} from '../server/modules/packages/samplePackageModel.js';
 
 const {
   IAM_TEST_MONGODB_URI: uri,

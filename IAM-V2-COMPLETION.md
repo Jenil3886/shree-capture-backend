@@ -89,7 +89,7 @@ Existing product boundaries remain in force. Structured offline acceptance and o
 
 ### Milestone 2 route entry points
 
-`server/operations.ts` owns Calendar projections and its planning selectors. `server/assignments.ts` serializes schedule changes with workspace revision checkpoints and implements work assignment transitions. `server/editing.ts` owns editing job, output and task workflows. `server/teamMembers.ts` contains the professional profile directory and separate account and invitation management commands. Preserve these distinction boundaries when extending the frontend and avoid handing scope-limited actors a built-in manager identity.
+`server/modules/bookings/operations.ts` owns Calendar projections and its planning selectors. `server/modules/assignments/assignments.ts` serializes schedule changes with workspace revision checkpoints and implements work assignment transitions. `server/modules/editing/editing.ts` owns editing job, output and task workflows. `server/modules/team-members/teamMembers.ts` contains the professional profile directory and separate account and invitation management commands. Preserve these distinction boundaries when extending the frontend and avoid handing scope-limited actors a built-in manager identity.
 
 ### Milestone 2 working checkpoint
 

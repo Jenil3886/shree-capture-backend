@@ -3,9 +3,9 @@ import test from 'node:test';
 import {
   resolvePersonal,
   personalSelection,
-} from '../server/personalAccess.js';
-import { templateRole } from '../server/iamTemplates.js';
-import { permissionSchema } from '../server/iamRecords.js';
+} from '../server/modules/auth/personalAccess.js';
+import { templateRole } from '../server/modules/iam/iamTemplates.js';
+import { permissionSchema } from '../server/modules/iam/iamRecords.js';
 
 test('Management alone never adds personal performance and composing roles preserves action scope', () => {
   const original = templateRole('co-owner')!.grants;

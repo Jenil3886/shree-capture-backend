@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { crewRoles, type CrewRequirement } from '../server/crew.js';
+import { crewRoles, type CrewRequirement } from '../server/modules/bookings/crew.js';
 import {
   importedTaxPlaceholder,
   type PackageInput,
-} from '../server/samplePackageModel.js';
-import type { SampleScope } from '../server/structuredEstimate.js';
+} from '../server/modules/packages/samplePackageModel.js';
+import type { SampleScope } from '../server/modules/estimates/structuredEstimate.js';
 
 export const categoryNames = [
   'Wedding Photography',

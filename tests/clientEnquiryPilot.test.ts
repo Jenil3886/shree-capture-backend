@@ -6,23 +6,23 @@ import { createServer } from 'node:http';
 import test from 'node:test';
 import { BSON, MongoClient } from 'mongodb';
 import { createApp } from '../server/app.js';
-import { createClientEnquiryPilot } from '../server/clientEnquiryPilot.js';
-import { studioCollections } from '../server/database.js';
-import { hashPassword } from '../server/password.js';
+import { createClientEnquiryPilot } from '../server/modules/clients/clientEnquiryPilot.js';
+import { studioCollections } from '../server/database/database.js';
+import { hashPassword } from '../server/modules/auth/password.js';
 import {
   applyCommand,
   blankWorkspace,
   commandSchema,
-} from '../server/workspaceCommands.js';
-import { claimNewDocuments } from '../server/documentNumbers.js';
-import { report } from '../server/billing.js';
-import type { Client, Lead } from '../server/workspaceModel.js';
+} from '../server/modules/workspace/workspaceCommands.js';
+import { claimNewDocuments } from '../server/modules/documents/documentNumbers.js';
+import { report } from '../server/modules/billing/billing.js';
+import type { Client, Lead } from '../server/modules/workspace/workspaceModel.js';
 import { draft, event } from './crewFixture.js';
 import { sampleDefaults } from './estimateDefaultsFixture.js';
 import {
   packageInput,
   sampleCollections,
-} from '../server/samplePackageModel.js';
+} from '../server/modules/packages/samplePackageModel.js';
 
 const uri =
   'mongodb://127.0.0.1:37976/?directConnection=true&replicaSet=shree3b';
@@ -196,7 +196,7 @@ test(
           [
             "import { MongoClient, BSON } from 'mongodb';",
             "import { writeSync } from 'node:fs';",
-            "import { createClientEnquiryPilot } from './server/clientEnquiryPilot.ts';",
+            "import { createClientEnquiryPilot } from './server/modules/clients/clientEnquiryPilot.ts';",
             'const mongo = await MongoClient.connect(process.env.SHREE_PILOT_URI);',
             'const prefix = process.env.SHREE_PILOT_PREFIX;',
             "const pilot = createClientEnquiryPilot(mongo.db(prefix + '_source'), mongo.db(prefix + '_shadow'));",

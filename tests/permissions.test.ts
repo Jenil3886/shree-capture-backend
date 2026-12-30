@@ -4,7 +4,7 @@ import {
   hasPermission,
   normalizeRole,
   rolePermissions,
-} from '../server/permissions.js';
+} from '../server/modules/iam/permissions.js';
 
 test('role permissions match the intended least-privilege matrix', () => {
   assert.equal(hasPermission('owner', 'team.manage'), true);

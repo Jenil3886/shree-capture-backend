@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { approvedRateCard } from '../server/approvedRateCard.js';
+import { approvedRateCard } from '../server/modules/packages/approvedRateCard.js';
 import { draft, fixture } from './crewFixture.js';
 import { sampleDefaults } from './estimateDefaultsFixture.js';
 

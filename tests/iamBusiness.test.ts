@@ -4,8 +4,8 @@ import test from 'node:test';
 import { join } from 'node:path';
 import { draft, fixture } from './crewFixture.js';
 import { sampleDefaults } from './estimateDefaultsFixture.js';
-import { hashPassword } from '../server/password.js';
-import type { AccessRole } from '../server/iamRoles.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import type { AccessRole } from '../server/modules/iam/iamRoles.js';
 
 const {
   IAM_TEST_MONGODB_URI: mongo,

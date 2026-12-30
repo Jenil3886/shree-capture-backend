@@ -10,9 +10,9 @@ import { MongoClient } from 'mongodb';
 import sharp from 'sharp';
 import { createApp } from './frontendFixture.js';
 import { mountHostedFrontends } from './frontendFixture.js';
-import { studioCollections } from '../server/database.js';
-import { hashPassword } from '../server/password.js';
-import { initialPhotos } from '../server/seedData.js';
+import { studioCollections } from '../server/database/database.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import { initialPhotos } from '../server/database/seed/seedData.js';
 
 async function fixtures() {
   const root = await mkdtemp(join(tmpdir(), 'shree-frontends-'));

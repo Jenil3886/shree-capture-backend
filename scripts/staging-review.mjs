@@ -1,8 +1,8 @@
-import { isProduction } from '../server/environment.ts';
+import { isProduction } from '../server/config/environment.ts';
 import process from 'node:process';
 import console from 'node:console';
 import { MongoClient } from 'mongodb';
-import { readiness, addReviewIndex } from '../build/server/readiness.js';
+import { readiness, addReviewIndex } from '../build/server/infrastructure/health/readiness.js';
 const uri = process.env.IAM_TEST_MONGODB_URI || '';
 const name = process.env.STAGING_REVIEW_DB || '';
 if (

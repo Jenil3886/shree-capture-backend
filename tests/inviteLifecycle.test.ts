@@ -8,7 +8,7 @@ import { createApp } from './frontendFixture.js';
 import {
   migrateInvitationBindings,
   studioCollections,
-} from '../server/database.js';
+} from '../server/database/database.js';
 
 const uri = process.env.IAM_TEST_MONGODB_URI;
 test(

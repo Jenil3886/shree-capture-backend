@@ -1,5 +1,5 @@
-import { privateLocalStorage } from '../server/quotationArtifacts.js';
-import { storageLevel, measureArchive } from '../server/systemHealth.js';
+import { privateLocalStorage } from '../server/infrastructure/documents/quotationArtifacts.js';
+import { storageLevel, measureArchive } from '../server/infrastructure/health/systemHealth.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';

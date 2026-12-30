@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { publicPhoto } from '../server/database.js';
-import { describe, type EditingJob } from '../server/editing.js';
-import type { Assignment } from '../server/assignments.js';
-import { blankWorkspace, viewFor } from '../server/workspaceCommands.js';
-import { hasPermission, type WorkspaceRole } from '../server/permissions.js';
+import { publicPhoto } from '../server/database/database.js';
+import { describe, type EditingJob } from '../server/modules/editing/editing.js';
+import type { Assignment } from '../server/modules/assignments/assignments.js';
+import { blankWorkspace, viewFor } from '../server/modules/workspace/workspaceCommands.js';
+import { hasPermission, type WorkspaceRole } from '../server/modules/iam/permissions.js';
 
 test('only the existing finance roles can read the financial aggregate', () => {
   const data = {

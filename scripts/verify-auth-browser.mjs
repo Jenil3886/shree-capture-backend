@@ -20,7 +20,10 @@ import assert from 'node:assert/strict';
 
 const requireBackend = createRequire(resolve(process.cwd(), 'package.json'));
 const requireStudio = createRequire(
-  resolve(process.cwd(), '../shree-mukundam-studio/package.json'),
+  resolve(
+    process.env.STUDIO_TEST_ROOT || '../shree-capture-studio',
+    'package.json',
+  ),
 );
 const { chromium } = requireStudio('playwright-core');
 const { MongoClient } = requireBackend('mongodb');
@@ -31,10 +34,10 @@ const { mountHostedFrontends } = await import(
   pathToFileURL(resolve('tests/frontendFixture.ts'))
 );
 const { blankWorkspace } = await import(
-  pathToFileURL(resolve('server/workspaceCommands.ts'))
+  pathToFileURL(resolve('server/modules/workspace/workspaceCommands.ts'))
 );
 const { hashPassword } = await import(
-  pathToFileURL(resolve('server/password.ts'))
+  pathToFileURL(resolve('server/modules/auth/password.ts'))
 );
 const {
   STUDIO_TEST_CHROME,
@@ -53,7 +56,7 @@ if (
     'Set STUDIO_TEST_CHROME, AUTH_TEST_FRONTENDS, AUTH_TEST_TLS_DIR and IAM_TEST_MONGODB_URI. See AUTHENTICATION-ARCHITECTURE.md.',
   );
 const { isLoopbackMongoUri } = await import(
-  pathToFileURL(resolve('server/environment.ts'))
+  pathToFileURL(resolve('server/config/environment.ts'))
 );
 if (!isLoopbackMongoUri(IAM_TEST_MONGODB_URI))
   throw new Error(
@@ -338,13 +341,20 @@ try {
 
   outage = true;
   const beforeOutage = sessionReads;
-  await page.evaluate(() =>
-    window.dispatchEvent(new Event('shree-session-check')),
-  );
+  // A connectivity probe locks the mounted workspace. An authorization
+  // invalidation instead clears private state, including local drafts.
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   await page
-    .getByText('Studio is temporarily unavailable. Try again shortly.')
+    .locator('main[data-state=unavailable]')
+    .getByRole('heading', {
+      name: 'Studio is temporarily unavailable',
+      exact: true,
+    })
     .waitFor();
   await name.waitFor({ state: 'hidden' });
+  await page
+    .locator('[hidden][inert] #studio-main')
+    .waitFor({ state: 'attached' });
   assert.equal(page.url(), host + '/estimates/new?fixture=1#draft');
   assert.equal(
     sessionReads,
@@ -367,7 +377,8 @@ try {
   server.closeAllConnections();
   await closed;
   await page
-    .getByText('Could not reach Studio. Check your connection and try again.')
+    .locator('main[data-state=network]')
+    .getByRole('heading', { name: 'Could not reach Studio', exact: true })
     .waitFor();
   assert.equal(await name.isVisible(), false);
   server.listen(port, '127.0.0.1');
@@ -478,7 +489,8 @@ try {
   await editor.getByRole('button', { name: 'Sign out', exact: true }).click();
   await second.getByLabel(/Studio email address/i).waitFor();
   await page
-    .getByText('Your Studio session ended. Sign in again to continue.')
+    .locator('main[data-state=expired]')
+    .getByRole('heading', { name: 'Session expired', exact: true })
     .waitFor();
   await name.waitFor({ state: 'hidden' });
   assert.equal(
@@ -497,7 +509,8 @@ try {
     .collection('workspaceSessions')
     .updateMany({ email }, { $set: { expiresAt: new Date(0) } });
   await page
-    .getByText('Your Studio session ended. Sign in again to continue.')
+    .locator('main[data-state=expired]')
+    .getByRole('heading', { name: 'Session expired', exact: true })
     .waitFor({ timeout: 25_000 });
   assert.equal(
     (await page.request.get(host + '/api/workspace/session')).status(),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { environmentMode, isLoopbackMongoUri } from '../server/environment.js';
+import { environmentMode, isLoopbackMongoUri } from '../server/config/environment.js';
 
 test('backend mode requires one of the three exact supported values', () => {
   for (const mode of ['development', 'production', 'test'])

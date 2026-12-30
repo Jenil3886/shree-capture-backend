@@ -18,7 +18,7 @@ import {
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './crewFixture.js';
-import { backupConfig } from '../server/backupManagement.js';
+import { backupConfig } from '../server/infrastructure/backup/backupManagement.js';
 
 test(
   'Owner backup inventory, verification, retention, encrypted stream and scoped deletion',

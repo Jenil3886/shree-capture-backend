@@ -1,19 +1,19 @@
-import { backupConfig } from './backupManagement.js';
-import { prepareQuotationRuntime } from './quotationArtifacts.js';
-import { environmentMode, isLoopbackMongoUri } from './environment.js';
-import { emailDelivery } from './emailDelivery.js';
+import { backupConfig } from './infrastructure/backup/backupManagement.js';
+import { prepareQuotationRuntime } from './infrastructure/documents/quotationArtifacts.js';
+import { environmentMode, isLoopbackMongoUri } from './config/environment.js';
+import { emailDelivery } from './infrastructure/email/emailDelivery.js';
 import { randomUUID } from 'node:crypto';
-import { observeRequest } from './httpLog.js';
+import { observeRequest } from './middleware/httpLog.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { MongoClient } from 'mongodb';
 import { createApp } from './app.js';
-import { errorDetails, serviceLog, serviceLogLine } from './serviceLog.js';
-import { cloudinaryStorage } from './services/cloudinary.js';
-import { isValidEmail, normalizeEmail } from './password.js';
-import { localAccessMailbox } from './localAccessMailbox.js';
+import { errorDetails, serviceLog, serviceLogLine } from './infrastructure/logging/serviceLog.js';
+import { cloudinaryStorage } from './infrastructure/storage/cloudinary.js';
+import { isValidEmail, normalizeEmail } from './modules/auth/password.js';
+import { localAccessMailbox } from './infrastructure/email/localAccessMailbox.js';
 
 class ConfigurationError extends Error {}
 

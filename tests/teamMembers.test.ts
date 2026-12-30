@@ -6,10 +6,10 @@ import { randomUUID } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 import sharp from 'sharp';
 import { createApp } from '../server/app.js';
-import { studioCollections } from '../server/database.js';
-import { hashPassword } from '../server/password.js';
-import { migrationPlan } from '../server/teamMembers.js';
-import { blankWorkspace, applyCommand } from '../server/workspaceCommands.js';
+import { studioCollections } from '../server/database/database.js';
+import { hashPassword } from '../server/modules/auth/password.js';
+import { migrationPlan } from '../server/modules/team-members/teamMembers.js';
+import { blankWorkspace, applyCommand } from '../server/modules/workspace/workspaceCommands.js';
 
 test('legacy member migration skips ambiguous names and existing IDs', () => {
   const team = ['Jo', ' jo ', 'Asha', 'Sam'].map((name) => ({
@@ -2060,7 +2060,7 @@ test(
         const res = await call('reports', owner);
         assert.equal(res.status, 200);
         const report: ReturnType<
-          typeof import('../server/reporting.js').economics
+          typeof import('../server/modules/reports/reporting.js').economics
         > = await res.json();
         const billing = await (await call('billing', owner)).json();
         const team = await ledger();
