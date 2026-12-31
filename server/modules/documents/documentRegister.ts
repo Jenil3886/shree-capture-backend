@@ -80,8 +80,43 @@ export async function documentRegister(
   assignedMember?: string,
   teamMember?: string,
 ) {
-  const data = (await c.workspaceData.findOne({ _id: 'studio' }, { session }))
-    ?.data;
+  const data = (
+    await c.workspaceData.findOne(
+      { _id: 'studio' },
+      {
+        session,
+        projection: {
+          'data.bookings.id': 1,
+          'data.bookings.orderId': 1,
+          'data.bookings.status': 1,
+          'data.quotes.id': 1,
+          'data.quotes.bookingId': 1,
+          'data.quotes.number': 1,
+          'data.finance.type': 1,
+          'data.finance.doc': 1,
+          'data.finance.payment': 1,
+          'data.finance.splits': 1,
+          'data.payments.receiptId': 1,
+          'data.payments.splits': 1,
+          'data.payments.bookingId': 1,
+          'data.payments.milestoneId': 1,
+          'data.payments.amount': 1,
+          'data.documents.id': 1,
+          'data.documents.kind': 1,
+          'data.documents.number': 1,
+          'data.documents.client.name': 1,
+          'data.documents.issuedOn': 1,
+          'data.documents.date': 1,
+          'data.documents.projectReference': 1,
+          'data.documents.note': 1,
+          'data.documents.bookingId': 1,
+          'data.documents.estimateId': 1,
+          'data.documents.financial': 1,
+          'data.documents.total': 1,
+        },
+      },
+    )
+  )?.data;
   const records: RegisterRow[] = [];
   const books = new Map(data?.bookings.map((booking) => [booking.id, booking]));
   const docs = new Map(data?.documents.map((doc) => [doc.id, doc]));

@@ -2,7 +2,11 @@ import { summarizeReport } from './reportSummary.js';
 import type { MongoClient } from 'mongodb';
 import type { StudioCollections } from '../../database/database.js';
 import { report } from '../billing/billing.js';
-import { calculate, buildWork, type TeamEntry } from '../team-payments/teamPay.js';
+import {
+  calculate,
+  buildWork,
+  type TeamEntry,
+} from '../team-payments/teamPay.js';
 import {
   editingProjection,
   describe,
@@ -323,6 +327,7 @@ export async function readReport(
             .toArray();
           const report = economics(data, jobs, tasks, events);
           const structured = data.bookings.filter((b) => b.acceptedOn);
+          if (!structured.length) return report;
           const plans = await c.estimateCostPlans
             .find(
               {
@@ -330,7 +335,7 @@ export async function readReport(
                   $in: structured.map((b) => b.estimateId + ':' + b.version),
                 },
               },
-              { session },
+              { session, projection: { 'rows.amountPaise': 1 } },
             )
             .toArray();
           const byProject = new Map(report.projects.map((p) => [p.id, p]));

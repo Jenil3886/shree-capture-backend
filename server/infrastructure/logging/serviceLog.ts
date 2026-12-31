@@ -8,6 +8,9 @@ export type RequestLogContext = {
   requestId: string;
   reported: WeakSet<object>;
   failure?: ReturnType<typeof errorDetails>;
+  authenticationMs?: number;
+  mongoCommands?: number;
+  mongoMs?: number;
 };
 export const requestContext = new AsyncLocalStorage<RequestLogContext>();
 
@@ -204,7 +207,7 @@ function pretty(
 // exception objects, provider payloads or arbitrary structured metadata.
 const operationalFields = new Set(
   `
-  requestId method path service source status durationMs responseBytes outcome disconnected slow operation stream
+  requestId method path service source status durationMs authenticationMs routeMs mongoCommands mongoMs responseBytes outcome disconnected slow operation stream
   errorType errorCode message stack providerStatus origin hint
   windowSeconds completed serverErrors authFailures over250ms over1s over2s
   host port mode rssMiB phase attempt reason exitCode renderer

@@ -12,13 +12,19 @@ import {
 } from './teamPayModel.js';
 
 export function transfers(events: Entry[]) {
+  const adjustments = new Map<string, Entry['op'][]>();
+  for (const { op } of events) {
+    if (op.type !== 'apply' && op.type !== 'reverse') continue;
+    const group = adjustments.get(op.source) ?? [];
+    group.push(op);
+    adjustments.set(op.source, group);
+  }
   return events.flatMap((e) => {
     const p = e.op;
     if (p.type !== 'pay') return [];
     const lines = [...p.lines];
     let net = p.amount;
-    for (const { op } of events) {
-      if (!('source' in op) || op.source !== e._id) continue;
+    for (const op of adjustments.get(e._id) ?? []) {
       if (op.type === 'apply') lines.push(...op.lines);
       if (op.type === 'reverse') {
         if (op.kind !== 'Release to advance') net -= op.amount;
@@ -50,9 +56,11 @@ export function buildWork(
   jobs: { _id: string; bookingId?: string; state: string; ref: string }[],
   cancelled: string[],
 ) {
+  const jobsById = new Map(jobs.map((job) => [job._id, job]));
+  const cancelledBookings = new Set(cancelled);
   return tasks.flatMap((a) => {
     if (!a.memberId) return [];
-    const job = jobs.find((j) => j._id === a.scope.projectId);
+    const job = jobsById.get(a.scope.projectId);
     const bookingId =
       a.scope.kind === 'booking' ? a.scope.projectId : job?.bookingId;
     return [
@@ -76,7 +84,7 @@ export function buildWork(
         stopped:
           ['Replaced', 'Cancelled'].includes(a.status) ||
           job?.state === 'Cancelled' ||
-          cancelled.includes(bookingId || ''),
+          cancelledBookings.has(bookingId || ''),
         accepted: a.editing?.accepted ?? a.accepted?.length ?? 0,
         quantity: a.editing?.quantity ?? a.intervals.length,
         unit: a.editing?.unit,
@@ -100,8 +108,23 @@ function target(t: Terms, s: Snapshot, work: Work[]) {
 
 export function calculate(work: Work[], events: Entry[]) {
   const payments = transfers(events);
+  const workById = new Map(work.map((item) => [item.id, item]));
+  const historyByAssignment = new Map<string, Entry[]>();
+  const supersedingSequence = new Map<string, number>();
+  for (const event of events) {
+    const id = taskKey(event);
+    if (!id) continue;
+    const history = historyByAssignment.get(id) ?? [];
+    history.push(event);
+    historyByAssignment.set(id, history);
+    if (event.op.type === 'terms' || event.op.type === 'exclude')
+      supersedingSequence.set(
+        id,
+        Math.max(supersedingSequence.get(id) ?? -Infinity, event.seq),
+      );
+  }
   const rows = work.map((a) => {
-    const history = events.filter((e) => taskKey(e) === a.id);
+    const history = historyByAssignment.get(a.id) ?? [];
     const latest = history
       .filter((e) => e.op.type === 'terms' || e.op.type === 'exclude')
       .at(-1);
@@ -114,19 +137,12 @@ export function calculate(work: Work[], events: Entry[]) {
         e.op.type === 'terms' &&
         e.op.assignment !== a.id &&
         e.snapshot?.tasks.includes(a.id) &&
-        !events.some(
-          (l) =>
-            l.seq > e.seq &&
-            taskKey(l) === taskKey(e) &&
-            ['terms', 'exclude'].includes(l.op.type),
-        ),
+        (supersedingSequence.get(e.op.assignment) ?? e.seq) <= e.seq,
     )?.op;
     const closed = history.some((e) => e.op.type === 'close');
     const stopped =
       a.stopped ||
-      Boolean(
-        snapshot?.tasks.some((id) => work.find((w) => w.id === id)?.stopped),
-      );
+      Boolean(snapshot?.tasks.some((id) => workById.get(id)?.stopped));
     const approved = total(history.map((e) => e.approved || 0)),
       earned = total(history.map((e) => e.earned || 0));
     const paid = total(payments.map((p) => sumLine(p.allocations, a.id)));

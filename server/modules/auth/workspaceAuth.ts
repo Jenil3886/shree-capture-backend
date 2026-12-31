@@ -1,3 +1,4 @@
+import { requestContext } from '../../infrastructure/logging/serviceLog.js';
 import { securityNotice } from './invitation.js';
 import { z } from 'zod';
 import { thumbnail } from '../team-members/teamMembers.js';
@@ -18,8 +19,15 @@ import {
   normalizeRole,
   rolePermissions,
 } from '../iam/permissions.js';
-import { rateLimitRetryAfter, withinLimit } from '../../middleware/authRateLimit.js';
-import type { StudioCollections, WorkspaceAccount } from '../../database/database.js';
+import {
+  rateLimitRetryAfter,
+  withinLimit,
+} from '../../middleware/authRateLimit.js';
+import type {
+  StudioCollections,
+  WorkspaceAccount,
+  WorkspaceSession,
+} from '../../database/database.js';
 import {
   workspaceAccessRoutes,
   type WorkspaceAccessOptions,
@@ -272,40 +280,60 @@ export function workspaceAuth(
   }
 
   async function resolveSession(id: string | undefined, includePhoto = false) {
-    const signal = AbortSignal.timeout(3000);
-    const session =
-      id &&
-      (await sessions.findOne(
-        {
-          _id: id,
-          expiresAt: { $gt: new Date() },
-          replacedAt: { $exists: false },
-        },
-        { signal },
-      ));
-    const account =
-      session &&
-      (await accounts.findOne(
-        {
-          _id: session.email,
-          revision: session.accountRevision,
-          role: session.role ?? 'owner',
-          status: { $ne: 'suspended' },
-        },
-        {
-          signal,
-          projection: {
-            role: 1,
-            accessRoleId: 1,
-            memberId: 1,
-            teamAccess: 1,
-            status: 1,
-            emailNormalized: 1,
-            name: 1,
-            ...(includePhoto ? { profilePhoto: 1, profile: 1 } : {}),
+    if (!id) return;
+    const session = await sessions
+      .aggregate<WorkspaceSession & { account: WorkspaceAccount }>(
+        [
+          {
+            $match: {
+              _id: id,
+              expiresAt: { $gt: new Date() },
+              replacedAt: { $exists: false },
+            },
           },
-        },
-      ));
+          {
+            $lookup: {
+              from: accounts.collectionName,
+              localField: 'email',
+              foreignField: '_id',
+              let: {
+                revision: '$accountRevision',
+                role: { $ifNull: ['$role', 'owner'] },
+              },
+              pipeline: [
+                {
+                  $match: {
+                    status: { $ne: 'suspended' },
+                    $expr: {
+                      $and: [
+                        { $eq: ['$revision', '$$revision'] },
+                        { $eq: ['$role', '$$role'] },
+                      ],
+                    },
+                  },
+                },
+                {
+                  $project: {
+                    role: 1,
+                    accessRoleId: 1,
+                    memberId: 1,
+                    teamAccess: 1,
+                    status: 1,
+                    emailNormalized: 1,
+                    name: 1,
+                    ...(includePhoto ? { profilePhoto: 1, profile: 1 } : {}),
+                  },
+                },
+              ],
+              as: 'account',
+            },
+          },
+          { $unwind: '$account' },
+        ],
+        { signal: AbortSignal.timeout(3000) },
+      )
+      .next();
+    const account = session?.account;
     const actor = account ? await activeRole(account) : undefined;
     return session && account && actor
       ? { session, account, actor }
@@ -317,7 +345,11 @@ export function workspaceAuth(
       req.method === 'GET' &&
       req.path === '/session' &&
       !res.locals.portfolioOnly;
+    const start = performance.now();
     const resolved = await resolveSession(sessionId(req), readProfile);
+    const context = requestContext.getStore();
+    if (context)
+      context.authenticationMs = Math.round(performance.now() - start);
     if (!resolved) {
       res.status(401).json({ message: 'Studio sign-in required.' });
       return;
