@@ -274,6 +274,7 @@ export type Expense = {
   date: string;
 };
 export type Settings = {
+  businessContact?: import('../enquiries/businessContact.js').BusinessContact;
   name: string;
   contacts: string;
   email: string;

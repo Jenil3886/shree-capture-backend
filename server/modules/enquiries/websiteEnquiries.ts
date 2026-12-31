@@ -1,3 +1,4 @@
+import { publicBusinessContact } from './businessContact.js';
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { MongoServerError } from 'mongodb';
@@ -27,6 +28,10 @@ export function websiteEnquiries(
   portfolioOrigin: string,
 ) {
   const router = Router();
+  router.get('/contact', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(await publicBusinessContact(workspaceData));
+  });
   router.post('/', async (req, res) => {
     if (req.get('Origin') !== portfolioOrigin || !req.is('application/json')) {
       res

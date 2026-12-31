@@ -81,6 +81,7 @@ export async function commitWorkspaceCommand(
   }[requested.type.split('.')[0]];
   if (
     !module ||
+    (requested.type === 'settings.save' && actor.role !== 'owner') ||
     (actor.role === 'custom'
       ? !delegated
       : !hasPermission(actor.role, module + '.write')) ||
@@ -246,6 +247,10 @@ export async function commitWorkspaceCommand(
         { upsert: before.revision === 0, returnDocument: 'after', session },
       );
     const operation = body.command;
+    const contactChanged =
+      operation.type === 'settings.save' &&
+      JSON.stringify(before.data.settings.businessContact) !==
+        JSON.stringify(data.settings.businessContact);
     const savedCrew =
       operation.type === 'quote.save' &&
       (crewTotal(operation.version.events) > 0 ||
@@ -260,6 +265,7 @@ export async function commitWorkspaceCommand(
       !before.data.quotes.find((q) => q.id === operation.id)?.bookingId;
     if (
       delegated ||
+      contactChanged ||
       operation.type === 'client.updateContact' ||
       converting ||
       recording ||
@@ -516,7 +522,8 @@ export async function commitWorkspaceCommand(
             );
           if (
             updated &&
-            ((delegated && operation.type !== 'quote.accept') ||
+            (contactChanged ||
+              (delegated && operation.type !== 'quote.accept') ||
               operation.type === 'client.updateContact')
           ) {
             await workspaceAudit.insertOne(
@@ -524,8 +531,10 @@ export async function commitWorkspaceCommand(
                 actor: actor.email,
                 category: 'business',
                 operationId: body.requestId,
-                action: operation.type,
-                target: result.id,
+                action: contactChanged
+                  ? 'settings.businessContact.updated'
+                  : operation.type,
+                target: contactChanged ? 'businessContact' : result.id,
                 timestamp: new Date(),
                 result: 'success',
               },

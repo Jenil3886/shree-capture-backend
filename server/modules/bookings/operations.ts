@@ -1,3 +1,4 @@
+import { defaultBusinessContact } from '../enquiries/businessContact.js';
 import type { ClientSession, MongoClient } from 'mongodb';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -358,7 +359,10 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
     }
     if (module === 'inventory') {
       const { data, revision } = await read({ 'data.settings': 1 });
-      res.json({ revision, data: { settings: data.settings } });
+      const settings = { ...data.settings };
+      if (role === 'owner') settings.businessContact ??= defaultBusinessContact;
+      else delete settings.businessContact;
+      res.json({ revision, data: { settings } });
       return;
     }
     if (module === 'dashboard') {
