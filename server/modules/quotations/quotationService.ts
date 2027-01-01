@@ -1,3 +1,6 @@
+import { brandingDataUrl } from '../settings/brandingAssets.js';
+import { businessContactSchema } from '../enquiries/businessContact.js';
+import type { Settings } from '../workspace/workspaceModel.js';
 import { quotationArtifactWorker } from './quotationArtifactWorker.js';
 import { customGrant } from '../iam/iamRecords.js';
 import { documentScope } from '../documents/documentRegister.js';
@@ -105,6 +108,32 @@ export function quotationService(
       ? 'data:image/png;base64,' +
         (await readFile(runtime.logoPath)).toString('base64')
       : undefined;
+  async function snapshotWatermark(
+    settings?: Settings,
+    session?: ClientSession,
+  ) {
+    const branding = settings?.businessProfile?.branding;
+    if (
+      !branding ||
+      ![
+        branding.watermark,
+        branding.watermarkEnabled,
+        branding.watermarkOpacity,
+        branding.watermarkSize,
+      ].some((value) => value !== undefined)
+    )
+      return;
+    return {
+      image: await brandingDataUrl(
+        mongo.db(c.workspaceData.dbName),
+        branding.watermark,
+        session,
+      ),
+      enabled: branding.watermarkEnabled,
+      opacity: branding.watermarkOpacity,
+      size: branding.watermarkSize,
+    };
+  }
   const now = () => runtime.now?.() ?? new Date();
   const transaction = <T>(fn: (session: ClientSession) => Promise<T>) =>
     mongo.withSession((session) => session.withTransaction(() => fn(session)));
@@ -257,6 +286,27 @@ export function quotationService(
       },
     );
 
+  function issuerFor(
+    config: QuoteConfiguration,
+    business?: Settings,
+  ): QuoteConfiguration {
+    if (!business?.businessProfile?.useBusinessContactOnDocuments)
+      return config;
+    const contact = businessContactSchema.safeParse(business.businessContact);
+    return {
+      ...config,
+      studioName: business.name,
+      legalName: business.businessProfile.legalName || config.legalName,
+      ...(contact.success && {
+        phone: '+' + contact.data.calling,
+        email: contact.data.email,
+        whatsapp: contact.data.useCallingForWhatsApp
+          ? contact.data.calling
+          : contact.data.whatsapp,
+      }),
+    };
+  }
+
   async function preview(actor: Actor, input: IssueInput) {
     await allowed(actor);
     const key = issueKey(input.quoteId, input.version);
@@ -268,17 +318,25 @@ export function quotationService(
         422,
         'Remove the unavailable service from the estimate: ' + unavailable.name,
       );
+    const workspace = await c.workspaceData.findOne(
+      { _id: 'studio' },
+      { projection: { 'data.settings': 1 } },
+    );
     return {
       checks: commercialReview(source.estimate),
       ...prepareQuotation(
         { ...source, number: source.number || 'Draft' },
         input,
-        (await settings()).value,
+        issuerFor((await settings()).value, workspace?.data.settings),
         runtime.origin,
         now(),
         runtime.renderer.version,
         await requireDefaults(c),
-        await snapshotLogo(),
+        (await brandingDataUrl(
+          mongo.db(c.workspaceData.dbName),
+          workspace?.data.settings.businessProfile?.branding?.documentLogo,
+        )) ?? (await snapshotLogo()),
+        await snapshotWatermark(workspace?.data.settings),
       ),
     };
   }
@@ -331,7 +389,11 @@ export function quotationService(
           { session },
         );
         if (actor.role !== 'owner' && !config?.value.managerIssue) denied();
-        checkContacts(config?.value ?? defaultConfiguration);
+        const issuer = issuerFor(
+          config?.value ?? defaultConfiguration,
+          workspace.data.settings,
+        );
+        checkContacts(issuer);
         const checks = commercialReview(source.estimate);
         const blockers = checks.filter(
           (x) =>
@@ -374,12 +436,17 @@ export function quotationService(
         const content = prepareQuotation(
           { ...source, number },
           input,
-          config?.value ?? defaultConfiguration,
+          issuer,
           runtime.origin,
           issuedOn,
           runtime.renderer.version,
           await requireDefaults(c, session),
-          await snapshotLogo(),
+          (await brandingDataUrl(
+            mongo.db(c.workspaceData.dbName),
+            workspace.data.settings.businessProfile?.branding?.documentLogo,
+            session,
+          )) ?? (await snapshotLogo()),
+          await snapshotWatermark(workspace.data.settings, session),
         );
         if (control.active) {
           if (!input.supersede)

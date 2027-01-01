@@ -180,6 +180,12 @@ export function prepareQuotation(
   rendererVersion: string,
   standard: Standard,
   logo?: string,
+  watermark?: {
+    image?: string;
+    enabled?: boolean;
+    opacity?: number;
+    size?: number;
+  },
 ) {
   const reject = (message: string): never => {
     throw new WorkspaceError(422, message);
@@ -245,6 +251,7 @@ export function prepareQuotation(
     studio: {
       name: config.studioName,
       ...(logo && { logo }),
+      ...(watermark && { watermark }),
       ...(config.legalName && { legalName: config.legalName }),
       phone: config.phone,
       email: config.email,

@@ -31,7 +31,11 @@ export function mountApiBody(app: Express) {
         /^\/workspace\/packages(?:\/|$)/.test(req.path)
       )
         return memberJson(req, res, next);
-      if (/^\/workspace\/commands\/?$/i.test(req.path))
+      if (
+        /^\/workspace\/(?:editorial-media(?:\/|$)|(?:website\/)?commands\/?$)/i.test(
+          req.path,
+        )
+      )
         return commandJson(req, res, next);
       if (/^\/enquiries\/?$/i.test(req.path))
         return enquiryJson(req, res, next);

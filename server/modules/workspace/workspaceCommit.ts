@@ -1,3 +1,4 @@
+import { retainBranding } from '../settings/brandingAssets.js';
 import { authorizeDelegatedCommand } from '../iam/iamSales.js';
 import { verifyCustomWrite } from '../iam/iamRoles.js';
 import {
@@ -251,6 +252,22 @@ export async function commitWorkspaceCommand(
       operation.type === 'settings.save' &&
       JSON.stringify(before.data.settings.businessContact) !==
         JSON.stringify(data.settings.businessContact);
+    const settingKeys = [
+      'name',
+      'address',
+      'contacts',
+      'email',
+      'businessContact',
+      'businessProfile',
+    ] as const;
+    const changedSettings =
+      operation.type === 'settings.save'
+        ? settingKeys.filter(
+            (key) =>
+              JSON.stringify(before.data.settings[key]) !==
+              JSON.stringify(data.settings[key]),
+          )
+        : [];
     const savedCrew =
       operation.type === 'quote.save' &&
       (crewTotal(operation.version.events) > 0 ||
@@ -265,7 +282,7 @@ export async function commitWorkspaceCommand(
       !before.data.quotes.find((q) => q.id === operation.id)?.bookingId;
     if (
       delegated ||
-      contactChanged ||
+      changedSettings.length > 0 ||
       operation.type === 'client.updateContact' ||
       converting ||
       recording ||
@@ -401,6 +418,20 @@ export async function commitWorkspaceCommand(
               409,
               'Another change was saved. Review the updated record and try again.',
             );
+          if (
+            updated &&
+            operation.type === 'settings.save' &&
+            changedSettings.includes('businessProfile') &&
+            !(await retainBranding(
+              client.db(records.dbName),
+              data.settings.businessProfile?.branding,
+              session,
+            ))
+          )
+            throw new WorkspaceError(
+              422,
+              'A selected branding image is unavailable. Choose another image.',
+            );
           if (updated)
             await claimNewDocuments(collections, session, before.data, data);
           if (updated && (savedCrew || converting)) {
@@ -522,7 +553,7 @@ export async function commitWorkspaceCommand(
             );
           if (
             updated &&
-            (contactChanged ||
+            (changedSettings.length > 0 ||
               (delegated && operation.type !== 'quote.accept') ||
               operation.type === 'client.updateContact')
           ) {
@@ -533,8 +564,19 @@ export async function commitWorkspaceCommand(
                 operationId: body.requestId,
                 action: contactChanged
                   ? 'settings.businessContact.updated'
-                  : operation.type,
-                target: contactChanged ? 'businessContact' : result.id,
+                  : changedSettings.length
+                    ? 'settings.business.updated'
+                    : operation.type,
+                target: contactChanged
+                  ? 'businessContact'
+                  : changedSettings.length
+                    ? 'businessSettings'
+                    : result.id,
+                ...(changedSettings.length && {
+                  changedFields: changedSettings,
+                  previousRevision: before.revision,
+                  revision: before.revision + 1,
+                }),
                 timestamp: new Date(),
                 result: 'success',
               },

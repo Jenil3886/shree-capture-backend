@@ -5,7 +5,10 @@ import { z } from 'zod';
 import type { StudioCollections } from '../../database/database.js';
 import { hasPermission } from '../iam/permissions.js';
 import { customGrant } from '../iam/iamRecords.js';
-import { blankWorkspace, WorkspaceError } from '../workspace/workspaceCommands.js';
+import {
+  blankWorkspace,
+  WorkspaceError,
+} from '../workspace/workspaceCommands.js';
 import {
   allShoots,
   dateLabel,
@@ -361,8 +364,15 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
       const { data, revision } = await read({ 'data.settings': 1 });
       const settings = { ...data.settings };
       if (role === 'owner') settings.businessContact ??= defaultBusinessContact;
-      else delete settings.businessContact;
-      res.json({ revision, data: { settings } });
+      else {
+        delete settings.businessContact;
+        delete settings.businessProfile;
+      }
+      res.json({
+        revision,
+        capabilities: { centralizedBusinessSettings: true },
+        data: { settings },
+      });
       return;
     }
     if (module === 'dashboard') {

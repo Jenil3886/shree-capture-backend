@@ -34,6 +34,19 @@ const grant = z.strictObject({
   manage: z.boolean().optional(),
   resources: z.boolean().optional(),
   recordEvent: z.boolean().optional(),
+  drafts: z.boolean().optional(),
+  preview: z.boolean().optional(),
+  pages: z.boolean().optional(),
+  portfolio: z.boolean().optional(),
+  services: z.boolean().optional(),
+  stories: z.boolean().optional(),
+  navigation: z.boolean().optional(),
+  seo: z.boolean().optional(),
+  upload: z.boolean().optional(),
+  metadata: z.boolean().optional(),
+  collections: z.boolean().optional(),
+  crop: z.boolean().optional(),
+  replace: z.boolean().optional(),
 });
 
 export const modules = new Map<string, (typeof permissionInventory)[number]>(
@@ -81,6 +94,19 @@ export const permissionSchema = z
             'manage',
             'resources',
             'recordEvent',
+            'drafts',
+            'preview',
+            'pages',
+            'portfolio',
+            'services',
+            'stories',
+            'navigation',
+            'seo',
+            'upload',
+            'metadata',
+            'collections',
+            'crop',
+            'replace',
           ] as const
         ).some(
           (action) =>

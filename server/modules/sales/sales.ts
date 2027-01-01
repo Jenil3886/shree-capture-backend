@@ -6,7 +6,12 @@ import {
 } from '../iam/iamSales.js';
 import { structuredEnabled } from '../estimates/structuredEstimateRoutes.js';
 import { activeStates } from '../quotations/quotationService.js';
-import { outstanding, splits, quoteTotal, toPaise } from '../workspace/workspaceModel.js';
+import {
+  outstanding,
+  splits,
+  quoteTotal,
+  toPaise,
+} from '../workspace/workspaceModel.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { MongoClient } from 'mongodb';
@@ -417,8 +422,44 @@ export function salesRoutes(c: StudioCollections, client: MongoClient) {
                   ? { $literal: {} }
                   : {
                       name: '$data.settings.name',
-                      email: '$data.settings.email',
-                      contacts: '$data.settings.contacts',
+                      email: {
+                        $cond: [
+                          '$data.settings.businessProfile.useBusinessContactOnDocuments',
+                          {
+                            $ifNull: [
+                              '$data.settings.businessContact.email',
+                              '$data.settings.email',
+                            ],
+                          },
+                          '$data.settings.email',
+                        ],
+                      },
+                      contacts: {
+                        $cond: [
+                          '$data.settings.businessProfile.useBusinessContactOnDocuments',
+                          {
+                            $cond: [
+                              '$data.settings.businessContact.calling',
+                              {
+                                $concat: [
+                                  '+',
+                                  '$data.settings.businessContact.calling',
+                                ],
+                              },
+                              '$data.settings.contacts',
+                            ],
+                          },
+                          '$data.settings.contacts',
+                        ],
+                      },
+                      businessProfile: {
+                        branding: {
+                          documentLogo:
+                            '$data.settings.businessProfile.branding.documentLogo',
+                          watermark:
+                            '$data.settings.businessProfile.branding.watermark',
+                        },
+                      },
                       address: '$data.settings.address',
                       terms: '$data.settings.terms',
                       quotationValidityDays:

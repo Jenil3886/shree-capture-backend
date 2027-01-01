@@ -1,3 +1,4 @@
+import { documentIdentity } from '../settings/documentIdentity.js';
 import {
   dateLabel,
   netReceived,
@@ -31,7 +32,9 @@ export function issue(
       data.documents.find((item) => item.id === booking.orderId)?.number) ||
     (quote && quote.number) ||
     undefined;
+  const { studio, brand } = documentIdentity(data.settings);
   return structuredClone({
+    ...(brand && { brand }),
     ...(projectReference &&
       projectReference !== number && { projectReference }),
     issuedOn: documentDay(),
@@ -39,7 +42,7 @@ export function issue(
     id: uid(),
     number,
     templateVersion: 2,
-    studio: data.settings,
+    studio,
   });
 }
 

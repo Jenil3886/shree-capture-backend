@@ -434,8 +434,15 @@ export function applyCommand(
         // Older clients omit contact fields when saving documents or packages.
         next.settings = {
           ...command.settings,
-          ...(next.settings.businessContact && !command.settings.businessContact
-            ? { businessContact: next.settings.businessContact } : {}),
+          ...(next.settings.businessProfile && !command.settings.businessProfile
+            ? { businessProfile: next.settings.businessProfile }
+            : {}),
+          ...(next.settings.businessContact && {
+            businessContact: {
+              ...next.settings.businessContact,
+              ...command.settings.businessContact,
+            },
+          }),
         };
         return {};
       }

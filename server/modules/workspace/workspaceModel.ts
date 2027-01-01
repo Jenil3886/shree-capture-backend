@@ -274,6 +274,7 @@ export type Expense = {
   date: string;
 };
 export type Settings = {
+  businessProfile?: import('../settings/businessProfile.js').BusinessProfile;
   businessContact?: import('../enquiries/businessContact.js').BusinessContact;
   name: string;
   contacts: string;
@@ -324,6 +325,13 @@ export type DocumentRecord = {
   subtotal?: number;
   client: Client;
   studio: Settings;
+  brand?: {
+    logo?: string;
+    watermark?: string;
+    watermarkEnabled?: boolean;
+    watermarkOpacity?: number;
+    watermarkSize?: number;
+  };
   date: string;
   events: Shoot[];
   deliverables: string[];
