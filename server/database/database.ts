@@ -59,6 +59,9 @@ export interface WorkspaceAccessLink {
 export interface WorkspaceAuditEvent {
   category?: 'business' | 'security';
   operationId?: string;
+  changedFields?: readonly string[];
+  previousRevision?: number;
+  revision?: number;
   documentNumber?: string;
   projectId?: string;
   outputId?: string;
@@ -114,21 +117,30 @@ export function studioCollections(db: Db) {
     ...quotationCollections(db),
     photos: db.collection<PhotoDocument>('photoPlacements'),
     editingJobs:
-      db.collection<import('../modules/editing/editing.js').EditingJob>('editingJobs'),
-    teamLedger: db.collection<import('../modules/team-payments/teamPay.js').TeamEntry>('teamLedger'),
-    workAssignments:
-      db.collection<import('../modules/assignments/assignments.js').Assignment>('workAssignments'),
-    memberCatalogue:
-      db.collection<import('../modules/team-members/memberCatalogue.js').CatalogueRecord>(
-        'memberCatalogue',
+      db.collection<import('../modules/editing/editing.js').EditingJob>(
+        'editingJobs',
       ),
+    teamLedger:
+      db.collection<import('../modules/team-payments/teamPay.js').TeamEntry>(
+        'teamLedger',
+      ),
+    workAssignments:
+      db.collection<import('../modules/assignments/assignments.js').Assignment>(
+        'workAssignments',
+      ),
+    memberCatalogue:
+      db.collection<
+        import('../modules/team-members/memberCatalogue.js').CatalogueRecord
+      >('memberCatalogue'),
     teamMembers:
-      db.collection<import('../modules/team-members/teamMembers.js').Profile>('teamMembers'),
+      db.collection<import('../modules/team-members/teamMembers.js').Profile>(
+        'teamMembers',
+      ),
     workspaceData: db.collection<WorkspaceDocument>('workspaceData'),
     documentNumbers:
-      db.collection<import('../modules/documents/documentNumbers.js').IssuedNumber>(
-        'documentNumbers',
-      ),
+      db.collection<
+        import('../modules/documents/documentNumbers.js').IssuedNumber
+      >('documentNumbers'),
     backupPolicy: db.collection<{
       _id: string;
       minimum: number;
@@ -139,7 +151,9 @@ export function studioCollections(db: Db) {
     }>('backupPolicy'),
     users: db.collection<WorkspaceAccount>('users'),
     accessRoles:
-      db.collection<import('../modules/iam/iamRoles.js').AccessRole>('studioAccessRoles'),
+      db.collection<import('../modules/iam/iamRoles.js').AccessRole>(
+        'studioAccessRoles',
+      ),
     workspaceSessions: db.collection<WorkspaceSession>('workspaceSessions'),
     workspaceAccessLinks: db.collection<WorkspaceAccessLink>(
       'workspaceAccessLinks',
@@ -161,6 +175,9 @@ export type StudioCollections = ReturnType<typeof studioCollections>;
 
 export { ensureStudioIndexes } from './indexes/studioIndexes.js';
 
-export { migrateStudioUsers, migrateInvitationBindings } from './initialization/accountInitialization.js';
+export {
+  migrateStudioUsers,
+  migrateInvitationBindings,
+} from './initialization/accountInitialization.js';
 
 export { publicPhoto } from '../modules/media/publicPhoto.js';

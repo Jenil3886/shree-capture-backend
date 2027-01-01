@@ -511,4 +511,83 @@ export const permissionInventory = [
       },
     ],
   },
+  {
+    key: 'website',
+    label: 'Website CMS',
+    scopes: ['all'],
+    summaryExport: false,
+    detail:
+      'Manage structured website drafts. Publication and restoration require Owner access.',
+    actions: [
+      { key: 'drafts', scopes: ['all'], label: 'View website drafts' },
+      {
+        key: 'preview',
+        scopes: ['all'],
+        label: 'Preview drafts',
+        requires: 'drafts',
+      },
+      {
+        key: 'create',
+        scopes: ['all'],
+        label: 'Create content',
+        requires: 'drafts',
+      },
+      {
+        key: 'edit',
+        scopes: ['all'],
+        label: 'Edit content',
+        requires: 'drafts',
+      },
+      {
+        key: 'pages',
+        scopes: ['all'],
+        label: 'Manage page content',
+        requires: 'drafts',
+      },
+      {
+        key: 'portfolio',
+        scopes: ['all'],
+        label: 'Manage portfolio content',
+        requires: 'drafts',
+      },
+      {
+        key: 'services',
+        scopes: ['all'],
+        label: 'Manage services',
+        requires: 'drafts',
+      },
+      {
+        key: 'stories',
+        scopes: ['all'],
+        label: 'Manage stories',
+        requires: 'drafts',
+      },
+      {
+        key: 'navigation',
+        scopes: ['all'],
+        label: 'Manage navigation and footer',
+        requires: 'drafts',
+      },
+      { key: 'seo', scopes: ['all'], label: 'Manage SEO', requires: 'edit' },
+    ],
+  },
+  {
+    key: 'editorial-media',
+    label: 'Media Library',
+    scopes: ['all'],
+    summaryExport: false,
+    detail:
+      'Manage editorial photographs. Original files, withdrawal and version restoration are restricted.',
+    actions: [
+      { key: 'upload', scopes: ['all'], label: 'Upload photographs' },
+      { key: 'metadata', scopes: ['all'], label: 'Edit photograph details' },
+      {
+        key: 'collections',
+        scopes: ['all'],
+        label: 'Manage photograph collections',
+      },
+      { key: 'crop', scopes: ['all'], label: 'Crop photographs' },
+      { key: 'replace', scopes: ['all'], label: 'Replace photographs' },
+    ],
+  },
 ] as const;

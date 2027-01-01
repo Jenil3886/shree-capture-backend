@@ -1,3 +1,9 @@
+import { editorialRoutes } from './modules/editorial-media/routes.js';
+import { indexEditorialMedia } from './modules/editorial-media/model.js';
+import { websiteRoutes } from './modules/website/routes.js';
+import { ensureWebsiteIndexes } from './modules/website/storage.js';
+import type { PublicationVerifier } from './modules/website/publication.js';
+import { brandingRoutes } from './modules/settings/brandingAssets.js';
 import { mountHealthRoutes } from './infrastructure/health/healthRoutes.js';
 import { mountApiOrigins } from './middleware/apiOrigins.js';
 import { mountApiBody } from './middleware/apiBody.js';
@@ -70,6 +76,7 @@ export async function createApp({
   verifyEmail,
   emailProvider,
   frontendErrorReporting = false,
+  websitePublication,
 }: {
   db: Db;
   auth: WorkspaceAuthOptions;
@@ -87,7 +94,14 @@ export async function createApp({
   emailProvider?: string;
   storageThresholds?: { warning: number; critical: number };
   frontendErrorReporting?: boolean;
+  websitePublication?: PublicationVerifier & {
+    publisher?: import('./modules/website/publishing/jobs.js').Source;
+  };
 }) {
+  if (websitePublication && environmentMode() !== 'test')
+    throw new Error(
+      'A local website artifact verifier requires a test fixture.',
+    );
   const app = express();
   installRequestLogging(app, {
     origin: auth.origin,
@@ -159,6 +173,8 @@ export async function createApp({
       else res.sendStatus(404);
     });
   await ensureStudioIndexes(collections);
+  await ensureWebsiteIndexes(db);
+  await indexEditorialMedia(db);
   const migrated = await startupStep('accounts.migrate', () =>
     migrateStudioUsers(db, collections),
   );
@@ -412,6 +428,27 @@ export async function createApp({
     }
     res.json(await health.overview());
   });
+  app.use(
+    '/api/branding',
+    brandingRoutes(db, workspace.requireSession, auth.studioOrigin),
+  );
+  const website = websiteRoutes(
+    db,
+    collections,
+    workspace.requireSession,
+    auth.studioOrigin,
+    websitePublication,
+  );
+  const editorial = editorialRoutes(
+    db,
+    collections,
+    workspace.requireSession,
+    auth.studioOrigin,
+  );
+  app.use('/api/workspace/editorial-media', editorial.staff);
+  app.use('/api/editorial-media', editorial.publicRoutes);
+  app.use('/api/workspace/website', website.staff);
+  app.use('/api/website', website.publicRoutes);
   app.use('/api/workspace', workspace.router);
   if (quotationRuntime?.storageDirectory && environmentMode() !== 'test') {
     void health.documentStorage();

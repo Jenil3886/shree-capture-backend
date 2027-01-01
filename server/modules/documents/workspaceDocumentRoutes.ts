@@ -187,7 +187,7 @@ export function mountWorkspaceDocuments(
       if (req.query.view === 'preview') {
         const id = req.params.id;
         const fields =
-          'issuedOn receiptType projectReference separateBookingConfirmation paymentSchedule id number templateVersion crewLayout kind financial jobId due balance advance subtotal client.name client.address client.id client.phone client.couple studio.name studio.address studio.email studio.contacts date events deliverables total received transaction rows note standard terms validUntil estimateId bookingId';
+          'issuedOn receiptType projectReference separateBookingConfirmation paymentSchedule id number templateVersion brand crewLayout kind financial jobId due balance advance subtotal client.name client.address client.id client.phone client.couple studio.name studio.address studio.email studio.contacts date events deliverables total received transaction rows note standard terms validUntil estimateId bookingId';
         const row = await workspaceData
           .aggregate<{
             revision: number;

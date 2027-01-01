@@ -202,7 +202,9 @@ export function quotationBody(q: IssuedContent, logo?: string, portal = false) {
     </div>`,
       )
       .join('')}</section>`;
-  const formatted = ['shree-editorial-8', 'shree-editorial-9'].includes(q.templateVersion);
+  const formatted = ['shree-editorial-8', 'shree-editorial-9'].includes(
+    q.templateVersion,
+  );
   const revisedPdf =
     (formatted || q.templateVersion === 'shree-editorial-7') && !portal;
   if (
@@ -475,11 +477,23 @@ function simplifiedBody(
             list(paragraphs.filter(Boolean).join('\n')) +
             (index === 0 && q.templateVersion === 'shree-editorial-9'
               ? '<p>Payment milestones for this quotation</p><ul class="clean-list">' +
-                q.milestones.map((milestone) =>
-                  '<li><strong>' + esc(milestone.name) + '</strong> · ' +
-                  esc(milestone.basis + ' · ' + milestone.due + ' · ' + money(milestone.amountPaise)) +
-                  '</li>',
-                ).join('') + '</ul>'
+                q.milestones
+                  .map(
+                    (milestone) =>
+                      '<li><strong>' +
+                      esc(milestone.name) +
+                      '</strong> · ' +
+                      esc(
+                        milestone.basis +
+                          ' · ' +
+                          milestone.due +
+                          ' · ' +
+                          money(milestone.amountPaise),
+                      ) +
+                      '</li>',
+                  )
+                  .join('') +
+                '</ul>'
               : '')
           );
         })
@@ -549,9 +563,19 @@ export function documentHtml(
     content.revision +
     '";font:8pt Arial;color:#77644a}}' +
     '</style><body>' +
-    '<img class="quote-mark" alt="" src="' +
-    esc(content.studio.logo ?? logo) +
-    '">' +
+    (content.studio.watermark?.enabled === false
+      ? ''
+      : '<img class="quote-mark" alt=""' +
+        (content.studio.watermark
+          ? ' style="top:50%;left:50%;transform:translate(-50%,-50%);width:' +
+            (content.studio.watermark.size ?? 58) +
+            '%;opacity:' +
+            (content.studio.watermark.opacity ?? 0.055) +
+            '"'
+          : '') +
+        ' src="' +
+        esc(content.studio.watermark?.image ?? content.studio.logo ?? logo) +
+        '">') +
     quotationBody(content, content.studio.logo ?? logo) +
     '</body></html>'
   );

@@ -27,6 +27,7 @@ export async function readWorkspace(
   const found = await workspaceData.findOne({ _id: 'studio' });
   if (
     found &&
+    !found.data.settings.businessProfile &&
     /^Shree Mukundam(?: Capture| Studio)?$/i.test(
       found.data.settings.name.trim(),
     )

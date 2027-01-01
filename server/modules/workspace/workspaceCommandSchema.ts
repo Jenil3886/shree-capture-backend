@@ -1,3 +1,5 @@
+import { businessProfileSchema } from '../settings/businessProfile.js';
+import { businessContactSchema } from '../enquiries/businessContact.js';
 import { paymentTriggerSchema } from '../estimates/estimatePayments.js';
 import { crewRequirements, crewTotal, maxPositions } from '../bookings/crew.js';
 import { z } from 'zod';
@@ -150,6 +152,8 @@ const version = z.object({
 });
 
 const settings = z.object({
+  businessContact: businessContactSchema.optional(),
+  businessProfile: businessProfileSchema.optional(),
   name: required,
   contacts: notes,
   email: z.union([z.email(), z.literal('')]),

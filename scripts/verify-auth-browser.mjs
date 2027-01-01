@@ -422,7 +422,7 @@ try {
     await second.getByRole('heading', { name: title, exact: true }).waitFor();
     if (path === '/settings') {
       await second
-        .getByRole('link', { name: 'Studio Details', exact: true })
+        .getByRole('link', { name: 'Business Information', exact: true })
         .waitFor();
     }
   }

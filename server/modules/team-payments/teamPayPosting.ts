@@ -1,3 +1,4 @@
+import { documentIdentity } from '../settings/documentIdentity.js';
 import { documentDay } from '../documents/documentNames.js';
 import { randomUUID } from 'node:crypto';
 import type { ClientSession } from 'mongodb';
@@ -366,7 +367,7 @@ export function processEntry(e: Entry, state: State) {
     const own = after.rows.filter((x) => x.member === e.member);
     const paid = after.payments.filter((p) => p.member === e.member);
     const studioData = must(state.w).data;
-    const studio = studioData.settings;
+    const { studio, brand } = documentIdentity(studioData.settings);
     const { name, email, address, contacts } = studio;
     const title =
       op.type === 'issue'
@@ -486,6 +487,7 @@ export function processEntry(e: Entry, state: State) {
       ...(period && { period }),
       ...(references.size && { references: [...references] }),
       studio: { name, email, address, contacts },
+      ...(brand && { brand }),
       member: member.name,
       phone: member.phone,
       date: source?.date || today(),

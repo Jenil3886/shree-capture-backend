@@ -179,6 +179,13 @@ export type Paper = {
   period?: string;
   references?: string[];
   studio: Pick<Settings, 'name' | 'address' | 'email' | 'contacts'>;
+  brand?: {
+    logo?: string;
+    watermark?: string;
+    watermarkEnabled?: boolean;
+    watermarkOpacity?: number;
+    watermarkSize?: number;
+  };
   member: string;
   phone: string;
   date: string;

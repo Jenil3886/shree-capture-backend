@@ -84,7 +84,7 @@ export function applyCommand(
       403,
       'Portfolio Editor accounts cannot access Studio records.',
     );
-  if (actor.role === 'manager' && command.type === 'settings.save')
+  if (actor.role !== 'owner' && command.type === 'settings.save')
     throw new WorkspaceError(
       403,
       'Studio settings and team access require Owner permission.',
@@ -431,7 +431,19 @@ export function applyCommand(
               );
           }
         }
-        next.settings = command.settings;
+        // Older clients omit contact fields when saving documents or packages.
+        next.settings = {
+          ...command.settings,
+          ...(next.settings.businessProfile && !command.settings.businessProfile
+            ? { businessProfile: next.settings.businessProfile }
+            : {}),
+          ...(next.settings.businessContact && {
+            businessContact: {
+              ...next.settings.businessContact,
+              ...command.settings.businessContact,
+            },
+          }),
+        };
         return {};
       }
     }

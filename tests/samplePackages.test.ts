@@ -2020,12 +2020,12 @@ test(
       await publicPreviewDialog
         .getByRole('button', { name: 'Next page' })
         .click();
-      await publicPreviewDialog.getByText(/^Page 2 of/).waitFor();
+      await publicPreviewDialog.getByText(/^Page 2 of \d+$/).waitFor();
       await visibleCanvas.waitFor();
       await publicPreviewDialog
         .getByRole('button', { name: 'Previous page' })
         .click();
-      await publicPreviewDialog.getByText(/^Page 1 of/).waitFor();
+      await publicPreviewDialog.getByText(/^Page 1 of \d+$/).waitFor();
       await visibleCanvas.waitFor();
       const priorZoom = await publicPreviewDialog
         .locator('.quotation-zoom')
@@ -2096,7 +2096,8 @@ test(
         }, quotationUrl(versionToken));
         const url = new URL((await whatsappLink.getAttribute('href'))!);
         assert.equal(url.hostname, 'wa.me');
-        assert.equal(url.pathname, '/919904113173');
+        // Public discussion uses the business default, independent of the PDF snapshot.
+        assert.equal(url.pathname, '/916351195084');
         assert.equal(
           url.searchParams.get('text'),
           [

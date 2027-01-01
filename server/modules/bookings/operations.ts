@@ -1,10 +1,14 @@
+import { defaultBusinessContact } from '../enquiries/businessContact.js';
 import type { ClientSession, MongoClient } from 'mongodb';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { StudioCollections } from '../../database/database.js';
 import { hasPermission } from '../iam/permissions.js';
 import { customGrant } from '../iam/iamRecords.js';
-import { blankWorkspace, WorkspaceError } from '../workspace/workspaceCommands.js';
+import {
+  blankWorkspace,
+  WorkspaceError,
+} from '../workspace/workspaceCommands.js';
 import {
   allShoots,
   dateLabel,
@@ -358,7 +362,17 @@ export function operationsRoutes(c: StudioCollections, client: MongoClient) {
     }
     if (module === 'inventory') {
       const { data, revision } = await read({ 'data.settings': 1 });
-      res.json({ revision, data: { settings: data.settings } });
+      const settings = { ...data.settings };
+      if (role === 'owner') settings.businessContact ??= defaultBusinessContact;
+      else {
+        delete settings.businessContact;
+        delete settings.businessProfile;
+      }
+      res.json({
+        revision,
+        capabilities: { centralizedBusinessSettings: true },
+        data: { settings },
+      });
       return;
     }
     if (module === 'dashboard') {
